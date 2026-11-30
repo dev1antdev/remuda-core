@@ -1,7 +1,8 @@
 # remuda-core
 
 This repository is [remuda](https://github.com/dev1antdev/remuda)'s own clone of
-[herdr-core](https://github.com/herdrdev/herdr-core) (Apache-2.0), taken at its tag v0.1.21: the
+[herdr-core](https://github.com/herdrdev/herdr-core) (Apache-2.0), taken at its tag v0.1.21 and
+following its releases since (v0.1.22 so far): the
 terminal runtime remuda runs on the machines it manages. It is not part of Herdr, and Herdr does not
 maintain it. Its owner, dev1antdev, does: where AGENTS.md says to ask the maintainer, ask the owner.
 
@@ -77,7 +78,9 @@ AGENTS.md and CONTRIBUTING.md hold here too. Where this file says otherwise, thi
   `keep_size` feature in hello, `viewers.rs`, `remote/viewers.rs` calling our
   `remote/remuda.rs`, which refuses it towards a core without that feature and holds its test;
   a reattach that any core on the path refuses as `needs_update` now ends after the queued output
-  with that error as its CLOSE reason,
+  with that error as its CLOSE reason, and the refusal sits on upstream's per-key loop (v0.1.22),
+  which reads each `Relayed` again under the lock before the call, as our test's literal does with
+  its `terminal`, `active_at` and `size_pending`,
   `remote.rs` declaring that module, a paragraph in `schema/README.md`, the generated schema,
   `keep_size: false` in the `AttachRequest` literals of `src/runtime/tests.rs` and
   `src/viewers/tests.rs`; the other test is ours, in `tests/remuda.rs`).
@@ -161,7 +164,8 @@ AGENTS.md and CONTRIBUTING.md hold here too. Where this file says otherwise, thi
   on a terminal whose holder lacks it (a holder kept across `rc update`), each of its looks asking
   only such a holder (`front::ask` with `trusted`); the param in `api/types.rs`, `send_for` with its
   description, the `not_submitted` and `needs_update` errors and the feature in `api.rs`, the two
-  refusal calls in `remote.rs`, `mod front;` in `lib.rs`, a paragraph in `schema/README.md`, the
+  refusal calls in `remote/run.rs`'s `forward_once` (where upstream moved it in v0.1.22) and
+  `remote.rs`'s relay, `mod front;` in `lib.rs`, a paragraph in `schema/README.md`, the
   generated schema; the end-to-end test is ours, in `tests/remuda.rs`.
 - `terminal.run` takes `literal` (API only, no CLI flag: the CLI says no hello, so it could not tell
   whether the core takes it; `run_literal` in hello's features): argv starts as it is, no template
@@ -280,8 +284,6 @@ AGENTS.md and CONTRIBUTING.md hold here too. Where this file says otherwise, thi
   `terminal.read` takes `join` (API only, no CLI flag) and joins the rows when it is set, so a find crosses a
   word the program wrapped on the screen and in the history — the adapter's `PaneRecent` asks for it for the
   page's find over the scrollback. Without it the read is the physical rows it always was.
-- `.github/workflows/ci.yml`: Windows tests on `windows-2022` (as our release builds Windows):
-  `windows-2025`'s Visual Studio 18 refuses Zig 0.16's clang; go back once upstream's Zig builds there.
 - `crates/remuda-core/src/sweep.rs`'s tests: `members_settled` wants a process found on three reads
   25 ms apart, since macOS's python3 is a stub that execs the developer directory's python3 and then
   the framework's Python, each image readable for a few milliseconds with none at all in between; a

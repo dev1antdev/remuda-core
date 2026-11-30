@@ -202,7 +202,10 @@ mod tests {
                     there: 9,
                     conn: conn.clone(),
                     machine: machine.id.clone(),
+                    terminal: "t1".into(),
                     params: json!({"terminal": "t1", "keep_size": true}),
+                    active_at: std::time::Instant::now(),
+                    size_pending: false,
                 },
             );
             let features = if path == Path::OldHere { json!([]) } else { json!(["keep_size"]) };

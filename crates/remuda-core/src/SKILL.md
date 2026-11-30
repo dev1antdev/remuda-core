@@ -149,6 +149,8 @@ rc wait web --output ready         # match output printed AFTER this wait starts
 rc read web --lines 100
 ```
 
+If `rc run` reports a registry save failure, the program may already have run. Check `rc ls --all` (it shows finished terminals too) before retrying; if its record is gone (`--rm`), check what the command did.
+
 ### Slow commands: don't block yourself
 
 Your own shell tool holds you until its command ends: no messages, no
@@ -175,6 +177,8 @@ started once you have their results: `rc kill <t>; rc rm <t>`.
 Use the returned address to wait/read it; don't launch a duplicate.
 `rc attach <t>` lets a person interact directly; Ctrl+\ detaches.
 `rc put <t> <file>` sends a file beside a terminal and prints its destination.
+A direct link with chunk support times out per piece. On a multi-hop route,
+a core sending the whole file to a relay applies its machine timeout to that call.
 `rc label <t> key=value` adds labels.
 
 ## Other machines and files
@@ -218,6 +222,8 @@ rc file edit --on vps /srv/app/src/x.rs --old 'exact text' --new 'replacement'
 rc file write --on vps /srv/app/src/y.rs < content.txt
 ```
 
+`exec` ends the command and everything it started after 60 s by default
+(`--timeout S`, at most 600); use `run` for anything longer.
 `exec -i` feeds piped input to the command. File writes replace the whole
 file and create parent folders. Edits require the old text exactly once;
 `edit_failed` means add enough context to make it unique. Repeat `--old` and
