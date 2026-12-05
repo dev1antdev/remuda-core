@@ -261,6 +261,10 @@ impl Core {
         let quiet = crate::config::delivery(&self.paths.config).notes_quiet.unwrap_or_else(crate::input::quiet);
         // Notes from other machines were decided there: type them as they are.
         let afar = self.lock().afar_notes.remove(&parent).unwrap_or_default();
+        let had_afar = !afar.is_empty();
+        let requeue = afar.clone();
+        let told_slot = std::sync::Arc::new(std::sync::Mutex::new(None));
+        let slot = told_slot.clone();
         let typed = self
             .type_in(parent, quiet, true, false, |st, t| {
                 if !can_take_note(t) {
@@ -274,7 +278,8 @@ impl Core {
                     kids.iter().map(|id| self.note_for(st, *id, &st.reg.terminals[id].address)).collect();
                 text.extend(afar.iter().cloned());
                 let bracketed = st.screens.get(&parent).is_some_and(|s| s.dec_mode(2004));
-                let told = kids.iter().map(|id| (*id, st.reg.terminals[id].news)).collect();
+                let told = kids.iter().map(|id| (*id, st.reg.terminals[id].news)).collect::<Vec<_>>();
+                *slot.lock().unwrap_or_else(|p| p.into_inner()) = Some(told.clone());
                 let steps = vec![
                     Step::Write(paste(bracketed, &text.join("\n"))),
                     Step::Pause(crate::input::PASTE_GAP),
@@ -286,13 +291,27 @@ impl Core {
         let told: Vec<(u32, u64)> = match typed {
             Ok(told) => told,
             Err(e) => {
-                if !afar.is_empty() {
-                    self.lock().afar_notes.entry(parent).or_default().splice(0..0, afar);
+                let prepared = told_slot.lock().unwrap_or_else(|p| p.into_inner()).take();
+                if e.kind == "not_submitted"
+                    && let Some(told) = prepared
+                {
+                    // The paste went in and only its Enter was held back: the text is
+                    // already in the parent's input, so retrying would duplicate it.
+                    let mut st = self.lock();
+                    for (id, news) in &told {
+                        if let Some(t) = st.reg.terminals.get_mut(id) {
+                            t.noted = t.noted.max(*news);
+                        }
+                    }
+                    self.save(&st);
+                    return Ok(!told.is_empty() || had_afar);
+                }
+                if !requeue.is_empty() {
+                    self.lock().afar_notes.entry(parent).or_default().splice(0..0, requeue);
                 }
                 return Err(e);
             }
         };
-        let had_afar = !afar.is_empty();
         let mut st = self.lock();
         for (id, news) in &told {
             if let Some(t) = st.reg.terminals.get_mut(id) {

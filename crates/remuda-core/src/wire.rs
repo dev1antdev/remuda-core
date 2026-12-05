@@ -166,6 +166,8 @@ impl Conn {
 struct Stream {
     pending: VecDeque<u8>,
     resizes: VecDeque<(usize, Vec<u8>)>,
+    /// An ordered resize with no data to wait behind: due as soon as the stream can send.
+    now: Option<Vec<u8>>,
     paused: bool,
     credit: usize,
     /// The program ended: CLOSE (with this reason) once `pending` is out.
@@ -201,7 +203,14 @@ impl Outbox {
     pub fn open(&mut self, channel: u32) {
         self.streams.insert(
             channel,
-            Stream { pending: VecDeque::new(), resizes: VecDeque::new(), paused: false, credit: WINDOW, ending: None },
+            Stream {
+                pending: VecDeque::new(),
+                resizes: VecDeque::new(),
+                now: None,
+                paused: false,
+                credit: WINDOW,
+                ending: None,
+            },
         );
     }
 
@@ -227,6 +236,7 @@ impl Outbox {
         if let Some(s) = self.streams.get_mut(&channel) {
             s.pending.clear();
             s.resizes.clear();
+            s.now = None;
             s.resizes.push_back((0, size.to_vec()));
         }
     }
@@ -234,7 +244,12 @@ impl Outbox {
     /// Relay boundaries keep bytes already charged to the upstream credit window.
     pub fn ordered_resize(&mut self, channel: u32, size: &[u8]) {
         if let Some(s) = self.streams.get_mut(&channel) {
-            s.resizes.push_back((s.pending.len(), size.to_vec()));
+            if s.pending.is_empty() {
+                // Nothing to order behind: the new grid is due as soon as the stream runs.
+                s.now = Some(size.to_vec());
+            } else {
+                s.resizes.push_back((s.pending.len(), size.to_vec()));
+            }
         }
     }
 
@@ -299,8 +314,10 @@ impl Outbox {
             self.control_bytes -= frame.len();
             return Some(frame);
         }
-        if let Some((&channel, _)) =
-            self.streams.iter().find(|(_, s)| !s.paused && s.ending.is_some() && s.pending.is_empty())
+        if let Some((&channel, _)) = self
+            .streams
+            .iter()
+            .find(|(_, s)| !s.paused && s.ending.is_some() && s.pending.is_empty() && s.now.is_none())
         {
             let reason = self.streams.remove(&channel).and_then(|s| s.ending).unwrap_or_default();
             return Some(encode(channel, CLOSE, &reason));
@@ -308,12 +325,15 @@ impl Outbox {
         let ready: Vec<u32> = self
             .streams
             .iter()
-            .filter(|(_, s)| !s.paused && s.credit > 0 && !s.pending.is_empty())
+            .filter(|(_, s)| !s.paused && (s.now.is_some() || (s.credit > 0 && !s.pending.is_empty())))
             .map(|(ch, _)| *ch)
             .collect();
         let channel = *ready.iter().find(|ch| **ch > self.turn).or(ready.first())?;
         self.turn = channel;
         let s = self.streams.get_mut(&channel).expect("ready stream");
+        if let Some(size) = s.now.take() {
+            return Some(encode(channel, RESIZE, &size));
+        }
         if s.resizes.front().is_some_and(|(at, _)| *at == 0) {
             let (_, size) = s.resizes.pop_front().unwrap();
             return Some(encode(channel, RESIZE, &size));
@@ -358,6 +378,23 @@ mod tests {
         assert_eq!(size[4], RESIZE);
         assert_eq!(&size[HEADER..], &[100, 0, 40, 0]);
         assert_eq!(&out.next_frame().unwrap()[HEADER..], b"\x18latest");
+        assert!(out.next_frame().is_none());
+    }
+
+    #[test]
+    fn an_idle_stream_sends_its_ordered_resize_before_anything_else() {
+        let mut out = Outbox::default();
+        out.open(1);
+        out.ordered_resize(1, &[80, 0, 24, 0]);
+        let frame = out.next_frame().expect("an idle resize is not held for data");
+        assert_eq!((frame[4], &frame[HEADER..]), (RESIZE, &[80u8, 0, 24, 0][..]));
+
+        // A stream that ends right after the resize delivers it before CLOSE.
+        out.ordered_resize(1, &[90, 0, 30, 0]);
+        out.finish(1, b"{}");
+        let frame = out.next_frame().expect("resize before CLOSE");
+        assert_eq!((frame[4], &frame[HEADER..]), (RESIZE, &[90u8, 0, 30, 0][..]));
+        assert_eq!(out.next_frame().expect("CLOSE")[4], CLOSE);
         assert!(out.next_frame().is_none());
     }
 

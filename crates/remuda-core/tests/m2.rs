@@ -23,6 +23,42 @@ fn go(s: &Session) {
 }
 
 #[test]
+fn a_huge_line_count_does_not_overflow_a_plain_read() {
+    let s = Session::new();
+    let t = run(&s, &["sh", "-c", "echo ready"]);
+    wait_until("ready", || s.json(&["read", &t])["text"].as_str().unwrap().contains("ready"));
+    let out = s.rc(&["read", &t, "--lines", "18446744073709551615"]);
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    assert!(String::from_utf8_lossy(&out.stdout).contains("ready"));
+}
+
+#[test]
+fn a_piped_observer_leaves_when_its_input_ends() {
+    let s = Session::new();
+    let t = run(&s, &["sh", "-c", "sleep 30"]);
+    let mut child = s
+        .cmd()
+        .args(["attach", "--observe", &t])
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .unwrap();
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        if child.try_wait().unwrap().is_some() {
+            return;
+        }
+        if Instant::now() >= deadline {
+            let _ = child.kill();
+            let _ = child.wait();
+            panic!("a piped observer did not leave when its input ended");
+        }
+        std::thread::sleep(Duration::from_millis(25));
+    }
+}
+
+#[test]
 fn first_paint_then_live_bytes_and_typing() {
     let s = Session::new();
     let t = run(&s, &["sh", "-c", "echo first; while read l; do echo got-$l; done"]);

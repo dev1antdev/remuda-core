@@ -151,6 +151,8 @@ impl Line {
         let _asked = Asked { line: self, id };
         self.frames.send(wire::encode(0, wire::DATA, req.as_bytes())).map_err(|_| lost())?;
         let reply = tokio::select! {
+            biased;
+            err = crate::server::any_cancelled() => return Err(err),
             reply = tokio::time::timeout(deadline, rx) => reply.map_err(|_| {
                 RpcError::new(
                     "unavailable",
@@ -162,7 +164,6 @@ impl Line {
                     },
                 )
             })?,
-            err = crate::server::send_cancelled(), if method == "terminal.send" => return Err(err),
         };
         let reply = reply.map_err(|_| lost())?;
         match reply.get("error") {
@@ -261,6 +262,15 @@ pub fn forget(core: &Core, st: &mut State, id: &str) {
     }
     if let Some(task) = st.line_tasks.remove(id) {
         task.abort();
+    }
+    st.machine_outbox.remove(id);
+    st.afar_runs.retain(|(_, machine), _| machine != id);
+    let mut touched = false;
+    for t in st.reg.terminals.values_mut() {
+        touched |= t.afar.remove(id);
+    }
+    if touched {
+        core.save(st);
     }
     // Viewers waiting for it won't get it back.
     let waiting: Vec<(usize, u32)> = st.relayed.iter().filter(|(_, r)| r.machine == id).map(|(k, _)| *k).collect();
@@ -414,17 +424,25 @@ async fn hold(core: &Arc<Core>, m: &Machine, mut d: crate::machines::Dialed) {
                     None => line.take_reply(message),
                     Some("$/cancelRequest") => sends.cancel(Some(&message["params"]["id"].to_string())),
                     Some(_) => {
+                        let waiting = message["method"] == "terminal.wait"
+                            || (message["method"] == "terminal.run" && message["params"]["wait"] == true);
                         let cancelled = sends.track(&message);
-                        drop(tokio::spawn(
-                            crate::server::SEND_CANCELLED
-                                .scope(cancelled, from_machine(core.clone(), m.clone(), line.clone(), message)),
-                        ));
+                        let work = from_machine(core.clone(), m.clone(), line.clone(), message);
+                        drop(tokio::spawn(async move {
+                            if waiting {
+                                crate::server::WAIT_CANCELLED.scope(cancelled, work).await
+                            } else {
+                                crate::server::SEND_CANCELLED.scope(cancelled, work).await
+                            }
+                        }));
                     }
                 }
             }
             (0, _) => {}
             (there, wire::DATA) if lock(&line.mirror).1 == Some(there) => {
-                mirror_events(core, m, &line, &payload);
+                if !mirror_events(core, m, &line, &payload) {
+                    break;
+                }
                 let _ = line.frames.send(wire::encode(there, wire::CREDIT, &(payload.len() as u32).to_le_bytes()));
             }
             (there, wire::DATA) => {
@@ -520,9 +538,15 @@ pub fn rename_mirror(core: &Core, st: &mut State, id: &str, old: &str, new: &str
 }
 
 /// Event lines from a machine: applied to its mirror, passed on as seen from here.
-fn mirror_events(core: &Core, m: &Machine, line: &Line, payload: &[u8]) {
+fn mirror_events(core: &Core, m: &Machine, line: &Line, payload: &[u8]) -> bool {
     let lines: Vec<Vec<u8>> = {
         let mut mirror = lock(&line.mirror);
+        // A line from a core that never ends must not grow the buffer forever.
+        if mirror.2.len().saturating_add(payload.len()) > 2 * wire::MAX_PAYLOAD {
+            mirror.2.clear();
+            let _ = writeln!(io::stderr(), "core: {} sent a line too long for the mirror", m.name);
+            return false;
+        }
         mirror.2.extend_from_slice(payload);
         let whole = mirror.2.iter().rposition(|b| *b == b'\n').map_or(0, |at| at + 1);
         let done: Vec<u8> = mirror.2.drain(..whole).collect();
@@ -539,6 +563,7 @@ fn mirror_events(core: &Core, m: &Machine, line: &Line, payload: &[u8]) {
             _ => {}
         }
     }
+    true
 }
 
 fn mirror_event(core: &Core, m: &Machine, p: Value) {
@@ -587,7 +612,13 @@ fn apply(record: &mut Value, kind: &str, data: &Value) {
             set(record, &["reason", "exit_code", "signal", "finished_ms"]);
             record.as_object_mut().map(|r| r.remove("foreground"));
         }
-        "status" => set(record, &["status", "records", "reported"]),
+        "status" => {
+            set(record, &["status", "records", "reported"]);
+            // Older cores omit the timestamp. Keep the last one they supplied in a full record.
+            if let Some(status_ms) = data.get("status_ms") {
+                record["status_ms"] = status_ms.clone();
+            }
+        }
         "turn" => set(record, &["turn"]),
         "title" => set(record, &["title"]),
         "labels" => set(record, &["labels"]),
@@ -973,10 +1004,17 @@ async fn forward_waiting(core: &Core, m: &Machine, method: &str, mut params: Val
     let caller = params["caller"].clone();
     let mut target = params["terminal"].as_str().map(String::from);
     loop {
+        if let Some(err) = crate::server::cancelled_now() {
+            return Err(err);
+        }
         if tokio::time::Instant::now() >= deadline {
             return Err(first);
         }
-        dialed(core, &m.id).await;
+        tokio::select! {
+            biased;
+            err = crate::server::any_cancelled() => return Err(err),
+            () = dialed(core, &m.id) => {}
+        }
         if line(core, m).await.is_err() {
             tokio::time::sleep(Duration::from_millis(200)).await;
             continue;

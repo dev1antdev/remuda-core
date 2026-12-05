@@ -193,10 +193,12 @@ fn resolve(core: &Core, address: &str) -> Result<u32, RpcError> {
     core.lock().reg.resolve(local)
 }
 
+fn gone(id: u32) -> RpcError {
+    RpcError::new("not_found", format!("{} was removed", crate::terminals::address(id)), "see `rc ls --all`")
+}
+
 fn record(core: &Core, id: u32) -> Result<Terminal, RpcError> {
-    core.lock().reg.terminals.get(&id).cloned().ok_or_else(|| {
-        RpcError::new("not_found", format!("{} was removed", crate::terminals::address(id)), "see `rc ls --all`")
-    })
+    core.lock().reg.terminals.get(&id).cloned().ok_or_else(|| gone(id))
 }
 
 async fn hello(core: Ctx<'_>, p: HelloParams) -> Result<HelloResult, RpcError> {
@@ -366,7 +368,9 @@ async fn terminal_keep(core: Ctx<'_>, p: KeepParams) -> Result<Public, RpcError>
     let id = resolve(core, &p.terminal)?;
     {
         let mut st = core.lock();
-        let t = st.reg.terminals.get_mut(&id).expect("resolved");
+        let Some(t) = st.reg.terminals.get_mut(&id) else {
+            return Err(gone(id));
+        };
         if !t.is_live() {
             return Err(RpcError::invalid_params("only live terminals can be kept"));
         }
@@ -447,7 +451,9 @@ async fn terminal_read(core: Ctx<'_>, p: ReadParams) -> Result<ReadResult, RpcEr
 fn plain_read(core: &Core, id: u32, asked: usize) -> Result<ReadResult, RpcError> {
     let (bytes, rows, exact, live, printed, full_screen) = {
         let st = core.lock();
-        let t = st.reg.terminals.get(&id).expect("resolved");
+        let Some(t) = st.reg.terminals.get(&id) else {
+            return Err(gone(id));
+        };
         (core.screen_bytes(&st, id), t.rows as usize, t.screen == "exact", t.is_live(), t.scrolled, t.full_screen)
     };
     let lines = if live { asked } else { asked.min(FINISHED_LINES) };
@@ -459,7 +465,7 @@ fn plain_read(core: &Core, id: u32, asked: usize) -> Result<ReadResult, RpcError
     let mut complete = exact && text.is_some();
     let text = text.unwrap_or_default();
     let all: Vec<&str> = text.trim_end_matches('\n').lines().collect();
-    let start = all.len().saturating_sub(rows + lines);
+    let start = all.len().saturating_sub(rows.saturating_add(lines));
     // Asked for more than is kept, and more was printed than is kept: some is gone.
     let kept = all.len().saturating_sub(rows).min(lines);
     if asked > kept && printed > (kept + rows) as u64 {
@@ -550,7 +556,7 @@ async fn terminal_send(core: Ctx<'_>, p: SendParams) -> Result<SendResult, RpcEr
         Some(core.wait_result(id, false, "not_started", None))
     } else if p.wait {
         let spec = WaitSpec { output: None, timeout, after_turn: Some(sent.turn) };
-        Some(watched(core, p.caller.clone(), id, spec).await)
+        Some(watched(core, p.caller.clone(), id, spec).await?)
     } else {
         None
     };
@@ -610,6 +616,21 @@ async fn terminal_interrupt(core: Ctx<'_>, p: InterruptParams) -> Result<Interru
 
 async fn events_subscribe(core: Ctx<'_>, p: SubscribeParams) -> Result<SubscribeResult, RpcError> {
     use crate::events::{Filter, Sink};
+    if p.docs.len() > 256 || p.docs.iter().any(|d| d.len() > 128) {
+        return Err(RpcError::invalid_params("at most 256 documents, each at most 128 bytes"));
+    }
+    if p.labels.len() > 64 || p.labels.iter().any(|Label(k, v)| k.len() > 128 || v.len() > 256) {
+        return Err(RpcError::invalid_params("at most 64 labels, keys 128 bytes and values 256 bytes"));
+    }
+    if let Some(conn) = core.conn
+        && core.subscriptions(&core.lock(), conn) >= crate::events::MAX_SUBS
+    {
+        return Err(RpcError::new(
+            "unavailable",
+            format!("this connection holds {} subscriptions", crate::events::MAX_SUBS),
+            "close one, or open another connection",
+        ));
+    }
     // A terminal on a machine is named as it is here; one here, by its id.
     let address = |t: &str| match t.split_once('/').filter(|(m, _)| core.lock().machines.iter().any(|x| x.name == *m)) {
         Some(_) => Ok(t.to_string()),
@@ -659,7 +680,12 @@ async fn events_subscribe(core: Ctx<'_>, p: SubscribeParams) -> Result<Subscribe
 /// A machine name that is free: valid, not another machine's, not this core's own.
 fn free_name(core: &Core, st: &crate::runtime::State, name: &str) -> Result<(), RpcError> {
     crate::addr::check_name(name)?;
-    if name == core.info.name || name == core.info.id || st.machines.iter().any(|m| m.name == name) {
+    if name == core.info.name
+        || name == core.info.id
+        || st.machines.iter().any(|m| m.name == name)
+        || st.peers.values().any(|p| p.name == name)
+        || st.peers.contains_key(name)
+    {
         return Err(RpcError::new(
             "name_taken",
             format!("{name:?} is already a machine here"),
@@ -813,6 +839,51 @@ mod tests {
         paths.create_dirs().unwrap();
         let core = Core::start(paths, CoreInfo { id: "test".into(), name: "test".into() }).unwrap();
         (core, root)
+    }
+
+    #[test]
+    fn a_peer_name_is_taken_by_a_machine() {
+        let (core, root) = test_core();
+        core.lock().peers.insert("lead-id".into(), crate::remote::Peer { name: "lead".into(), ..Default::default() });
+        let st = core.lock();
+        assert_eq!(free_name(&core, &st, "lead").unwrap_err().kind, "name_taken");
+        assert!(free_name(&core, &st, "free").is_ok());
+        drop(st);
+        drop(core);
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[tokio::test]
+    async fn a_wait_cancels_when_its_caller_flag_is_set() {
+        let (core, root) = test_core();
+        let id = core
+            .lock()
+            .reg
+            .create(crate::terminals::NewTerminal { argv: vec!["sh".into()], ..Default::default() }, 0)
+            .unwrap();
+        let flag = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let waiter = {
+            let (core, flag) = (core.clone(), flag.clone());
+            tokio::spawn(async move {
+                crate::server::WAIT_CANCELLED
+                    .scope(
+                        flag,
+                        waiting::watched(
+                            &core,
+                            None,
+                            id,
+                            WaitSpec { output: None, timeout: Duration::from_secs(60), after_turn: None },
+                        ),
+                    )
+                    .await
+            })
+        };
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        flag.store(true, std::sync::atomic::Ordering::Relaxed);
+        let result = tokio::time::timeout(Duration::from_secs(1), waiter).await.unwrap().unwrap();
+        assert_eq!(result.unwrap_err().kind, "cancelled");
+        drop(core);
+        let _ = std::fs::remove_dir_all(root);
     }
 
     #[tokio::test]

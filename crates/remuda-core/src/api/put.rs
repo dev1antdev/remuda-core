@@ -44,6 +44,15 @@ pub(super) async fn terminal_put(core: Ctx<'_>, p: PutParams) -> Result<PutResul
     }
     let id = live(core, &p.terminal)?;
     let path = put::stage(&core.paths.state, id, &p.name, &bytes).map_err(cannot_write)?;
+    // The terminal may have been removed while the file was written: its folder
+    // is then a new orphan, not something the next removal will clean.
+    if !is_live(&core.lock(), id) {
+        let _ = std::fs::remove_file(&path);
+        if let Some(dir) = path.parent() {
+            let _ = std::fs::remove_dir(dir);
+        }
+        return Err(finished(id));
+    }
     Ok(PutResult { path: path.display().to_string(), bytes: bytes.len() })
 }
 

@@ -4,7 +4,13 @@ mod common;
 
 use common::*;
 use std::fs;
-use std::os::unix::fs::symlink;
+use std::os::unix::fs::{PermissionsExt, symlink};
+
+fn read_only(path: &std::path::Path, read_only: bool) {
+    let mut permissions = fs::metadata(path).unwrap().permissions();
+    permissions.set_mode(if read_only { 0o500 } else { 0o700 });
+    fs::set_permissions(path, permissions).unwrap();
+}
 
 #[test]
 fn failed_registry_and_stderr_writes_do_not_stop_persistence() {
@@ -13,11 +19,10 @@ fn failed_registry_and_stderr_writes_do_not_stop_persistence() {
     fs::create_dir_all(&state).unwrap();
     symlink("/dev/full", state.join("core.log")).unwrap();
     let before = run(&s, &["sleep", "600"]);
-    let tmp = state.join("terminals.tmp");
-    // Both the registry snapshot and its error diagnostic return ENOSPC, without root or a full disk.
-    symlink("/dev/full", &tmp).unwrap();
+    // A state directory that cannot be written to fails the registry snapshot.
+    read_only(&state, true);
     let (_, error) = s.err(&["--json", "run", "--bg", "--name", "during", "sleep", "600"]);
-    fs::remove_file(&tmp).unwrap();
+    read_only(&state, false);
     assert_eq!(error["error"]["kind"], "unavailable", "{error}");
     assert!(error["error"]["message"].as_str().unwrap().contains("may already have completed"), "{error}");
     wait_until("failed registry save retried without another mutation", || {
@@ -48,7 +53,7 @@ fn failed_environment_and_stderr_writes_do_not_block_restart() {
 }
 
 #[test]
-fn server_stop_replies_when_its_registry_flush_times_out() {
+fn server_stop_replies_when_the_registry_cannot_be_saved() {
     let s = Session::new();
     let state = s.root.join("state/remuda-core/test");
     fs::create_dir_all(&state).unwrap();
@@ -57,18 +62,13 @@ fn server_stop_replies_when_its_registry_flush_times_out() {
     while !state.join("terminals.json").exists() {
         std::thread::sleep(std::time::Duration::from_millis(10));
     }
-    let tmp = state.join("terminals.tmp");
-    // Opening a fifo for writing waits for a reader: a stalled disk.
-    assert!(std::process::Command::new("mkfifo").arg(&tmp).status().unwrap().success());
+    // A stalled or read-only disk must not keep `server stop` from answering.
+    read_only(&state, true);
     let mut stop = s.cmd();
     stop.args(["server", "stop"]).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::piped());
     let stop = stop.spawn().unwrap();
-    // Past the stop's 10 s flush timeout, before the final flush's.
-    std::thread::sleep(std::time::Duration::from_secs(15));
-    let reader = fs::File::open(&tmp).unwrap();
     let stop = stop.wait_with_output().unwrap();
-    drop(reader);
-    let _ = fs::remove_file(&tmp);
+    read_only(&state, false);
     assert!(stop.status.success(), "{}", String::from_utf8_lossy(&stop.stderr));
     let stop: serde_json::Value = serde_json::from_slice(&stop.stdout).unwrap();
     assert_eq!(stop["stopped"], true);

@@ -48,7 +48,11 @@ pub(super) async fn terminal_run(core: Ctx<'_>, mut p: RunParams) -> Result<RunR
         Some(timeout) => {
             // A template's task: wait for the turn it started, not the idle before it.
             let after_turn = first_message.as_ref().and_then(|f| f.turn);
-            let r = watch(core, caller.clone(), id, WaitSpec { output: None, timeout, after_turn }).await;
+            let r = tokio::select! {
+                biased;
+                err = crate::server::any_cancelled() => return Err(err),
+                r = watch(core, caller.clone(), id, WaitSpec { output: None, timeout, after_turn }) => r,
+            };
             let full_screen = core.lock().screens.get(&id).is_some_and(|s| s.alt_screen());
             let read = ReadParams {
                 terminal: crate::terminals::address(id),

@@ -34,7 +34,8 @@ fn find_detach(input: &[u8], key: DetachKey) -> Option<usize> {
     let code = key.code.to_string();
     let ctrl_only = |mods: &str| mods.parse::<u32>().is_ok_and(|m| m >= 1 && (m - 1) & !(64 | 128) == 4);
     (0..input.len()).find(|&i| {
-        if input[i] == key.byte {
+        // ctrl+[ is ESC itself; a raw match would detach on every Escape and arrow key.
+        if key.byte != 0x1b && input[i] == key.byte {
             return true;
         }
         let Some(rest) = input[i..].strip_prefix(b"\x1b[") else { return false };
@@ -241,7 +242,11 @@ pub fn run(paths: &Paths, terminal: &str, observe: bool, history: usize) -> Resu
             while let Some(Some((ch, kind, payload))) = frames.next() {
                 match (ch == channel, kind) {
                     (true, wire::DATA) => {
-                        out(&shown(&payload));
+                        if !out(&shown(&payload)) {
+                            // stdout is gone (`| head`): nobody is watching.
+                            done.store(true, Ordering::SeqCst);
+                            break;
+                        }
                         send(channel, wire::CREDIT, &(payload.len() as u32).to_le_bytes());
                     }
                     (true, wire::CLOSE) => {
@@ -272,11 +277,11 @@ pub fn run(paths: &Paths, terminal: &str, observe: bool, history: usize) -> Resu
                 input.extend(chunk);
                 carry = input.split_off(incomplete_tail(&input));
             }
-            None if tty => {
-                detached = true; // the window closed
+            None => {
+                // EOF: a piped observer's input ended, or the window closed.
+                detached = true;
                 break;
             }
-            None => {}
         }
         if terminated() {
             detached = true;
@@ -435,6 +440,16 @@ mod tests {
     }
 
     const BACKSLASH: DetachKey = DetachKey { byte: 0x1c, code: 92 };
+
+    #[test]
+    fn ctrl_bracket_matches_only_encoded_forms_not_plain_escape() {
+        const BRACKET: DetachKey = DetachKey { byte: 0x1b, code: 91 };
+        for input in [&b"\x1b[A"[..], b"\x1b", b"\x1b[1;2C", b"\x1bOP"] {
+            assert_eq!(find_detach(input, BRACKET), None, "{:?}", String::from_utf8_lossy(input));
+        }
+        assert_eq!(find_detach(b"ab\x1b[91;5u", BRACKET), Some(2));
+        assert_eq!(find_detach(b"\x1b[27;5;91~", BRACKET), Some(0));
+    }
 
     #[test]
     fn display_replies_are_taken_out_of_typed_input() {
