@@ -661,10 +661,15 @@ impl PtyIo {
             libc::pollfd { fd: self.master.as_raw_fd(), events, revents: 0 },
             libc::pollfd { fd: self.stop.as_raw_fd(), events: libc::POLLIN, revents: 0 },
         ];
-        if unsafe { libc::poll(fds.as_mut_ptr(), fds.len() as _, -1) } < 0 {
-            return Err(io::Error::last_os_error());
+        loop {
+            if unsafe { libc::poll(fds.as_mut_ptr(), fds.len() as _, -1) } >= 0 {
+                return Ok(fds[1].revents == 0);
+            }
+            let error = io::Error::last_os_error();
+            if error.kind() != io::ErrorKind::Interrupted {
+                return Err(error);
+            }
         }
-        Ok(fds[1].revents == 0)
     }
 }
 
@@ -679,6 +684,7 @@ impl Read for PtyIo {
             }
             match self.master.read(buf) {
                 Err(e) if e.kind() == io::ErrorKind::WouldBlock => continue,
+                Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
                 result => return result,
             }
         }
@@ -696,6 +702,7 @@ impl Write for PtyIo {
             }
             match self.master.write(buf) {
                 Err(e) if e.kind() == io::ErrorKind::WouldBlock => continue,
+                Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
                 result => return result,
             }
         }
@@ -857,8 +864,8 @@ pub mod console {
         std::mem::ManuallyDrop::new(unsafe { File::from_raw_fd(1) })
     }
 
-    pub fn out(bytes: &[u8]) {
-        let _ = stdout().write_all(bytes);
+    pub fn out(bytes: &[u8]) -> bool {
+        stdout().write_all(bytes).is_ok()
     }
 
     pub fn window_size() -> (u16, u16) {

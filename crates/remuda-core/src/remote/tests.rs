@@ -3,6 +3,19 @@ use crate::events::{Filter, Sink};
 use crate::paths::Paths;
 use std::sync::atomic::AtomicBool;
 
+#[test]
+fn a_remote_status_event_keeps_the_last_timestamp_when_an_older_peer_omits_it() {
+    let mut record = json!({"status": null, "records": {}, "reported": false, "status_ms": 7});
+    apply(
+        &mut record,
+        "status",
+        &json!({"status": {"state": "working"}, "records": {}, "reported": true, "status_ms": 9}),
+    );
+    assert_eq!(record["status_ms"], 9);
+    apply(&mut record, "status", &json!({"status": null, "records": {}, "reported": true}));
+    assert_eq!(record["status_ms"], 9, "an older peer's event does not erase the last known time");
+}
+
 #[tokio::test]
 async fn removing_or_replacing_a_machine_drops_its_status_poll() {
     for replacement in [false, true] {

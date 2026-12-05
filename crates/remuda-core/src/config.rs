@@ -67,11 +67,16 @@ impl Config {
     }
 
     pub fn machine_timeout(&self) -> std::time::Duration {
-        std::time::Duration::from_secs_f64(self.machine_timeout.filter(|s| s.is_finite() && *s > 0.0).unwrap_or(30.0))
+        const MAX_SECS: f64 = 86_400.0;
+        let secs = self.machine_timeout.filter(|s| s.is_finite() && *s > 0.0).unwrap_or(30.0).min(MAX_SECS);
+        Duration::from_secs_f64(secs)
     }
 
     pub fn history_bytes(&self) -> usize {
-        (self.history_mb.unwrap_or(5.0).max(0.0) * 1024.0 * 1024.0) as usize
+        const MAX_MB: f64 = 1024.0;
+        let mb = self.history_mb.unwrap_or(5.0);
+        let mb = if mb.is_finite() { mb.clamp(0.0, MAX_MB) } else { 0.0 };
+        (mb * 1024.0 * 1024.0) as usize
     }
 }
 
@@ -139,6 +144,17 @@ mod tests {
                 assert!(toml::from_str::<Config>(&format!("{setting} = {value}")).is_err());
             }
         }
+    }
+
+    #[test]
+    fn huge_or_nonfinite_settings_never_panic_or_go_unbounded() {
+        let c = Config { machine_timeout: Some(1e300), history_mb: Some(1e300), ..Default::default() };
+        assert_eq!(c.machine_timeout(), Duration::from_secs(86_400));
+        assert_eq!(c.history_bytes(), 1024 * 1024 * 1024);
+        let c =
+            Config { machine_timeout: Some(f64::INFINITY), history_mb: Some(f64::NEG_INFINITY), ..Default::default() };
+        assert_eq!(c.machine_timeout(), Duration::from_secs(30));
+        assert_eq!(c.history_bytes(), 0);
     }
 
     #[test]

@@ -1187,8 +1187,8 @@ pub mod console {
         std::mem::ManuallyDrop::new(unsafe { File::from_raw_handle(std(STD_OUTPUT_HANDLE) as RawHandle) })
     }
 
-    pub fn out(bytes: &[u8]) {
-        let _ = stdout().write_all(bytes);
+    pub fn out(bytes: &[u8]) -> bool {
+        stdout().write_all(bytes).is_ok()
     }
 
     pub fn window_size() -> (u16, u16) {

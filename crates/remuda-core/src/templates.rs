@@ -75,7 +75,7 @@ fn parse(name: &str, text: &str) -> Result<Template, String> {
 
 /// The template called `name`, if there is one.
 pub fn load(paths: &Paths, name: &str) -> Result<Option<Template>, RpcError> {
-    if name.is_empty() || name.contains('/') || name.starts_with('.') {
+    if name.is_empty() || name.contains('/') || name.contains('\\') || name.starts_with('.') {
         return Ok(None);
     }
     let path = dir(paths).join(format!("{name}.md"));
@@ -196,6 +196,19 @@ pub fn first_message(t: &Template, prompt: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_template_name_cannot_leave_its_folder() {
+        let paths = Paths {
+            state: std::env::temp_dir().join("rc-templates-state"),
+            config: std::env::temp_dir().join("rc-templates/config.toml"),
+            socket: std::env::temp_dir().join("rc-templates.sock"),
+            holder_socket: std::env::temp_dir().join("rc-templates-holder.sock"),
+        };
+        for name in [r"a\..\..\secret", "../secret", ".hidden", "a/b"] {
+            assert!(load(&paths, name).unwrap().is_none(), "{name}");
+        }
+    }
 
     #[test]
     fn crlf_frontmatter_and_body_match_lf() {

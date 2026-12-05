@@ -151,7 +151,9 @@ fn events_carry_every_changing_fact() {
             break e["params"]["data"].clone();
         }
     };
-    assert_eq!(next("status")["reported"], true);
+    let status = next("status");
+    assert_eq!(status["reported"], true);
+    assert!(status["status_ms"].as_u64().is_some(), "{status}");
     s.json(&["kill", &t]);
     let finished = next("finished");
     events.kill().unwrap();

@@ -174,6 +174,21 @@ fn finish_reason(killed: bool, stopping: bool, host_shutdown: bool) -> &'static 
     }
 }
 
+#[cfg(unix)]
+fn holder_gone(error: &io::Error) -> bool {
+    matches!(error.kind(), io::ErrorKind::NotFound | io::ErrorKind::ConnectionRefused | io::ErrorKind::ConnectionReset)
+        || matches!(
+            error.raw_os_error(),
+            Some(libc::ENOENT | libc::ECONNREFUSED | libc::ECONNRESET | libc::ECONNABORTED)
+        )
+}
+
+#[cfg(windows)]
+fn holder_gone(error: &io::Error) -> bool {
+    matches!(error.kind(), io::ErrorKind::NotFound | io::ErrorKind::ConnectionRefused | io::ErrorKind::ConnectionReset)
+        || matches!(error.raw_os_error(), Some(2 | 3 | 109 | 233))
+}
+
 impl Core {
     pub fn start(paths: Paths, info: CoreInfo) -> io::Result<Arc<Core>> {
         let reg: Registry = read_state(&paths.state.join("terminals.json"))?;
@@ -340,9 +355,17 @@ impl Core {
     fn attach_all(self: &Arc<Self>) -> io::Result<()> {
         let prefix = self.holder_prefix();
         let dir = self.paths.holder_socket.parent().expect("socket has a dir");
-        let mut sockets: Vec<PathBuf> = std::fs::read_dir(dir)
-            .into_iter()
-            .flatten()
+        let entries = match std::fs::read_dir(dir) {
+            Ok(entries) => entries,
+            Err(e) => {
+                // Without the holder sockets we cannot tell a dead holder from an
+                // unreadable one; leaving the records live is safer than sweeping
+                // programs that may still run.
+                let _ = writeln!(io::stderr(), "core: cannot list holder sockets: {e}; leaving terminals pending");
+                return Ok(());
+            }
+        };
+        let mut sockets: Vec<PathBuf> = entries
             .flatten()
             .map(|e| e.path())
             .filter(|p| {
@@ -352,11 +375,32 @@ impl Core {
             .collect();
         sockets.sort();
         let mut adopted = HashSet::new();
+        let mut unstable = false;
         for socket in sockets {
             match platform::connect(&socket) {
-                Ok(stream) => adopted.extend(self.take_over(stream, false, &socket, None)?),
-                Err(_) => {
+                Ok(stream) => match self.take_over(stream, false, &socket, None) {
+                    Ok(ids) => adopted.extend(ids),
+                    Err(e) => {
+                        // A holder that accepted but did not finish its handshake may
+                        // still run the terminals below; do not declare them lost.
+                        let _ = writeln!(
+                            io::stderr(),
+                            "core: cannot adopt holder at {}: {e}; leaving it for the next start",
+                            socket.display()
+                        );
+                        unstable = true;
+                    }
+                },
+                Err(e) if holder_gone(&e) => {
                     platform::remove_endpoint(&socket); // its holder is gone
+                }
+                Err(e) => {
+                    let _ = writeln!(
+                        io::stderr(),
+                        "core: cannot connect to holder at {}: {e}; leaving it for the next start",
+                        socket.display()
+                    );
+                    unstable = true;
                 }
             }
         }
@@ -365,6 +409,11 @@ impl Core {
         // A normal stop must not turn into crash cleanup on the next start.
         // A replacement still claimed by a holder (holder set, no pid yet) is
         // not waiting: if that holder is gone, it was lost like any other.
+        if unstable {
+            self.prune(&mut st);
+            self.save(&st);
+            return Ok(());
+        }
         let lost: Vec<u32> = st
             .reg
             .terminals
@@ -625,6 +674,7 @@ impl Core {
         // Kept to the end: dropping it wakes a goodbye, which must find the sweep below counted.
         let link = st.holders.remove(at);
         crate::front::link_ended(&mut st.foreground, &instance);
+        st.own_replies.remove(&instance);
         let current = link.current;
         if relink {
             drop(st);
@@ -870,6 +920,23 @@ impl Core {
         // fell behind must not bring it back.
         let Some(was) = st.reg.terminals.remove(&id) else { return };
         crate::started::forget(id);
+        let address = crate::terminals::address(id);
+        st.stitched.remove(&id);
+        st.stitching.remove(&id);
+        st.last_output.remove(&id);
+        st.output_seq.remove(&id);
+        st.messages.remove(&id);
+        st.image_deadlines.remove(&id);
+        st.gates.remove(&id);
+        st.queues.remove(&id);
+        st.writes.remove(&id);
+        st.sends.remove(&id);
+        st.afar_notes.remove(&id);
+        st.last_send.retain(|(caller, terminal), _| *terminal != id && caller != &address);
+        st.output_watch.remove(&id);
+        st.foreground.remove(&id);
+        st.reg.drafts.remove(&id);
+        st.reg.replies.remove(&id);
         self.emit_from(st, "removed", id, serde_json::json!({}), Some(&was));
         let _ = std::fs::remove_file(self.snapshot_path(id));
         crate::api::forget_puts(st, |t| t.terminal == id);

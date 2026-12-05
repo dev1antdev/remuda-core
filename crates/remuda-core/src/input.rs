@@ -505,7 +505,13 @@ impl Core {
                         "nothing was typed",
                     ));
                 }
-                let screen = st.screens.get(&id).expect("live terminal has a screen");
+                let screen = st.screens.get(&id).ok_or_else(|| {
+                    RpcError::new(
+                        "unavailable",
+                        format!("{} has no screen yet", crate::terminals::address(id)),
+                        "retry after the restarted event",
+                    )
+                })?;
                 // A template may say how its agent submits (default: Enter after 200 ms).
                 let enter = match &t.submit {
                     Some(key) => crate::keys::encode(screen, key)?,
@@ -570,7 +576,13 @@ impl Core {
     /// Named keys, after a person has paused typing, or at once when `now` (keys the person pressed).
     pub async fn keys(&self, id: u32, names: &[String], now: bool) -> Result<(Option<String>, u64), RpcError> {
         self.type_in(id, if now { Duration::ZERO } else { quiet() }, false, now, |st, t| {
-            let screen = st.screens.get(&id).expect("live terminal has a screen");
+            let screen = st.screens.get(&id).ok_or_else(|| {
+                RpcError::new(
+                    "unavailable",
+                    format!("{} has no screen yet", crate::terminals::address(id)),
+                    "retry after the restarted event",
+                )
+            })?;
             let mut steps = Vec::new();
             for name in names {
                 let bytes = crate::keys::encode(screen, name)?;
@@ -597,7 +609,13 @@ impl Core {
             .type_in(id, Duration::ZERO, false, true, |st, t| {
                 let default = if reported { "esc" } else { "ctrl+c" };
                 let key = t.stop.clone().unwrap_or_else(|| default.into());
-                let screen = st.screens.get(&id).expect("live terminal has a screen");
+                let screen = st.screens.get(&id).ok_or_else(|| {
+                    RpcError::new(
+                        "unavailable",
+                        format!("{} has no screen yet", crate::terminals::address(id)),
+                        "retry after the restarted event",
+                    )
+                })?;
                 let bytes = crate::keys::encode(screen, &key)?;
                 Ok((key, vec![Step::Write(bytes)]))
             })

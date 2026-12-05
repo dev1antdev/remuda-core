@@ -375,7 +375,10 @@ impl Registry {
         for key in changes.keys() {
             check_label_key(key)?;
         }
-        let t = self.terminals.get_mut(&id).expect("resolved id");
+        let t = self
+            .terminals
+            .get_mut(&id)
+            .ok_or_else(|| RpcError::new("not_found", format!("{} was removed", address(id)), "see `rc ls --all`"))?;
         for (k, v) in changes {
             if v.is_empty() {
                 t.labels.remove(k);
@@ -511,6 +514,12 @@ mod tests {
                 assert_eq!(r.terminals[&id].finished_ms.is_none(), pending);
             }
         }
+    }
+
+    #[test]
+    fn labeling_a_removed_terminal_is_not_found_not_a_panic() {
+        let mut r = Registry::default();
+        assert_eq!(r.label(99, &BTreeMap::new()).unwrap_err().kind, "not_found");
     }
 
     #[test]

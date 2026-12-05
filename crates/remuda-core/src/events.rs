@@ -12,6 +12,8 @@ use tokio::sync::mpsc;
 
 /// Events queued for a plain-mode subscriber before it counts as behind.
 pub const PLAIN_QUEUE: usize = 1024;
+/// Subscriptions one framed connection may hold.
+pub const MAX_SUBS: usize = 128;
 
 #[derive(Default)]
 pub struct Events {
@@ -152,6 +154,15 @@ impl Core {
             .subs
             .iter()
             .any(|s| matches!(&s.sink, Sink::Framed { conn: c, channel: ch } if Arc::ptr_eq(c, conn) && *ch == channel))
+    }
+
+    /// How many framed subscriptions this connection holds.
+    pub fn subscriptions(&self, st: &State, conn: &Arc<Conn>) -> usize {
+        st.events
+            .subs
+            .iter()
+            .filter(|s| matches!(&s.sink, Sink::Framed { conn: c, .. } if Arc::ptr_eq(c, conn)))
+            .count()
     }
 
     /// Records one fact change about terminal `id` (call before removing it).

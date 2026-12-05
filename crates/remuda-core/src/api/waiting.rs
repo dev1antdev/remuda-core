@@ -14,7 +14,12 @@ pub(super) fn wait_timeout(core: &Core, given: Option<f64>) -> Result<Duration, 
 pub(super) async fn terminal_wait(core: Ctx<'_>, p: WaitParams) -> Result<WaitResult, RpcError> {
     let timeout = wait_timeout(core, p.timeout)?;
     if let Some(mode) = p.children {
-        let result = wait_children_everywhere(core, &p, &word(&mode), timeout).await;
+        let mode = word(&mode);
+        let result = tokio::select! {
+            biased;
+            err = crate::server::any_cancelled() => Err(err),
+            result = wait_children_everywhere(core, &p, &mode, timeout) => result,
+        };
         core.flush_observed().await?;
         return result;
     }
@@ -26,7 +31,7 @@ pub(super) async fn terminal_wait(core: Ctx<'_>, p: WaitParams) -> Result<WaitRe
     let key = p.caller.clone().filter(|_| bare).map(|c| (c, id));
     let after_turn = key.as_ref().and_then(|k| core.lock().last_send.get(k).copied());
     let spec = WaitSpec { output: p.output, timeout, after_turn };
-    let r = watched(core, p.caller.clone(), id, spec).await;
+    let r = watched(core, p.caller.clone(), id, spec).await?;
     if r.ended
         && let Some(k) = key
     {
@@ -61,10 +66,19 @@ impl Drop for Watching {
 
 /// A wait the caller is watching; afterwards it has seen the result, and a
 /// `--rm` child it was waiting for can go.
-pub(super) async fn watched(core: &Arc<Core>, caller: Option<String>, id: u32, spec: WaitSpec) -> WaitResult {
-    let result = watch(core, caller.clone(), id, spec).await;
+pub(super) async fn watched(
+    core: &Arc<Core>,
+    caller: Option<String>,
+    id: u32,
+    spec: WaitSpec,
+) -> Result<WaitResult, RpcError> {
+    let result = tokio::select! {
+        biased;
+        err = crate::server::any_cancelled() => return Err(err),
+        result = watch(core, caller.clone(), id, spec) => result,
+    };
     has_seen(core, caller.as_deref(), id);
-    result
+    Ok(result)
 }
 
 /// `watched` without removing a finished `--rm` child: while it runs, the
