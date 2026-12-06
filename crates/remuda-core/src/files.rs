@@ -159,10 +159,10 @@ fn swap_in(path: &Path, bytes: &[u8]) -> Result<FileResult, RpcError> {
         .open(&tmp)
         .and_then(|mut f| std::io::Write::write_all(&mut f, bytes))
         .and_then(|()| mode.map_or(Ok(()), |m| std::fs::set_permissions(&tmp, m)))
-        .and_then(|()| std::fs::rename(&tmp, &path));
+        .and_then(|()| std::fs::rename(&tmp, path));
     if let Err(e) = written {
         let _ = std::fs::remove_file(&tmp);
-        return Err(io(&path, e));
+        return Err(io(path, e));
     }
     Ok(FileResult { path: path.display().to_string(), bytes: bytes.len() })
 }
