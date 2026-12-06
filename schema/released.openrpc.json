@@ -1710,7 +1710,7 @@
       "name": "Apache-2.0"
     },
     "title": "remuda-core",
-    "version": "0.3.1"
+    "version": "0.3.2"
   },
   "methods": [
     {
@@ -3850,7 +3850,7 @@
       }
     },
     {
-      "description": "Write a file here or on a machine (`on`), making missing folders. Swapped in whole: a reader sees old or new, never half. An existing file keeps its mode; a symlink is followed.",
+      "description": "Write a file here or on a machine (`on`), making missing folders. Swapped in whole: a reader sees old or new, never half. An existing file keeps its mode; a symlink is replaced, not followed.",
       "errors": [
         {
           "code": -32602,
