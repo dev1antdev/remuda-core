@@ -543,9 +543,10 @@ impl Core {
             let id = h.id;
             if !st.reg.terminals.get(&id).is_some_and(ours) {
                 // Spawned for a core that never recorded it: nobody can address it.
-                let link = st.holders.iter().find(|l| l.instance == instance).expect("attached");
-                link.send(&proto::json_frame(proto::SIGNAL, id, &proto::Signal { signal: signal::KILL }));
-                link.send(&proto::frame(proto::RELEASE, id, &[]));
+                if let Some(link) = st.holders.iter().find(|l| l.instance == instance) {
+                    link.send(&proto::json_frame(proto::SIGNAL, id, &proto::Signal { signal: signal::KILL }));
+                    link.send(&proto::frame(proto::RELEASE, id, &[]));
+                }
                 continue;
             }
             adopted.push(id);

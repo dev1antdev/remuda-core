@@ -139,22 +139,10 @@ fn found(text: &str, old: &str) -> (usize, usize) {
     (first, n)
 }
 
-/// The file a write lands in: through symlinks, even to a target not there yet.
-fn through_links(path: &Path) -> PathBuf {
-    let mut path = path.to_path_buf();
-    for _ in 0..40 {
-        match std::fs::read_link(&path) {
-            Ok(to) => path = path.parent().map_or(to.clone(), |dir| dir.join(&to)),
-            Err(_) => break,
-        }
-    }
-    path
-}
-
 /// Writes beside the file and renames it in: a reader sees old or new, never
-/// half. Through a symlink to its target; an existing file keeps its mode.
+/// half. A symlink at the path is replaced, not followed; an existing file
+/// keeps its mode.
 fn swap_in(path: &Path, bytes: &[u8]) -> Result<FileResult, RpcError> {
-    let path = through_links(path);
     let dir = path.parent().ok_or_else(|| RpcError::invalid_params("a file, not a folder"))?;
     std::fs::create_dir_all(dir).map_err(|e| io(dir, e))?;
     let name = path.file_name().map(|n| n.to_string_lossy()).unwrap_or_default();
