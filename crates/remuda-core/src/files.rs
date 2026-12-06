@@ -147,7 +147,7 @@ fn swap_in(path: &Path, bytes: &[u8]) -> Result<FileResult, RpcError> {
     std::fs::create_dir_all(dir).map_err(|e| io(dir, e))?;
     let name = path.file_name().map(|n| n.to_string_lossy()).unwrap_or_default();
     let tmp = dir.join(format!(".{name}.{}.rc", crate::platform::random_hex()));
-    let mode = std::fs::metadata(&path).ok().map(|m| m.permissions());
+    let mode = std::fs::metadata(path).ok().map(|m| m.permissions());
     let mut new = std::fs::OpenOptions::new();
     new.write(true).create_new(true);
     // Others never see the new content before it has the old file's mode.
