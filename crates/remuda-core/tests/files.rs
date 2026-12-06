@@ -70,19 +70,20 @@ fn a_write_swaps_the_file_in_whole_and_keeps_what_it_was() {
     let cwd = dir.display().to_string();
 
     assert!(s.rc_input(&["file", "write", "--cwd", &cwd, "link"], b"#!/bin/sh\n").status.success());
-    assert_eq!(std::fs::read_to_string(&script).unwrap(), "#!/bin/sh\n", "through the link");
-    assert!(dir.join("link").is_symlink(), "the link stays a link");
-    assert_eq!(std::fs::metadata(&script).unwrap().permissions().mode() & 0o777, 0o750, "its mode kept");
+    assert_eq!(std::fs::read_to_string(&script).unwrap(), "old", "the link is not followed");
+    assert!(!dir.join("link").is_symlink(), "the symlink is replaced");
+    assert_eq!(std::fs::read_to_string(dir.join("link")).unwrap(), "#!/bin/sh\n");
     let names: Vec<_> = std::fs::read_dir(&dir).unwrap().map(|e| e.unwrap().file_name()).collect();
     assert_eq!(names.len(), 2, "no temp file left: {names:?}");
     std::os::unix::fs::symlink("later.sh", dir.join("dangling")).unwrap();
     assert!(s.rc_input(&["file", "write", "--cwd", &cwd, "dangling"], b"x").status.success());
-    assert_eq!(std::fs::read_to_string(dir.join("later.sh")).unwrap(), "x", "made where the link points");
-    assert!(dir.join("dangling").is_symlink());
+    assert!(!dir.join("dangling").is_symlink(), "the dangling symlink is replaced");
+    assert_eq!(std::fs::read_to_string(dir.join("dangling")).unwrap(), "x");
+    assert!(!dir.join("later.sh").exists(), "nothing is created through the link");
 
     // A relative --cwd starts where rc runs, not where the core does.
     let read = s.cmd().current_dir(&s.root).args(["file", "read", "--cwd", "w", "run.sh"]).output().unwrap();
-    assert_eq!(String::from_utf8_lossy(&read.stdout), "#!/bin/sh\n");
+    assert_eq!(String::from_utf8_lossy(&read.stdout), "old");
 
     assert_eq!(s.err(&["--json", "file", "read", "--cwd", &cwd, "nope"]).0, 3, "not_found");
     std::fs::write(dir.join("bin"), b"\xff\xfe").unwrap();

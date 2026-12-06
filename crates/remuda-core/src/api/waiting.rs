@@ -4,10 +4,12 @@ use super::*;
 
 /// The given seconds, else config `wait_timeout`, else 180.
 pub(super) fn wait_timeout(core: &Core, given: Option<f64>) -> Result<Duration, RpcError> {
+    const MAX_SECS: f64 = 86_400.0;
     let secs = match given {
         Some(s) => s,
         None => crate::config::delivery(&core.paths.config).wait_timeout.unwrap_or(180.0),
     };
+    let secs = if secs.is_finite() { secs.clamp(0.0, MAX_SECS) } else { 180.0 };
     Ok(seconds(Some(secs))?.unwrap_or_default())
 }
 
