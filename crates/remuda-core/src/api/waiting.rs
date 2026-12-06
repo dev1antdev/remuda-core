@@ -6,10 +6,14 @@ use super::*;
 pub(super) fn wait_timeout(core: &Core, given: Option<f64>) -> Result<Duration, RpcError> {
     const MAX_SECS: f64 = 86_400.0;
     let secs = match given {
-        Some(s) => s,
-        None => crate::config::delivery(&core.paths.config).wait_timeout.unwrap_or(180.0),
+        Some(s) => {
+            if !s.is_finite() || s <= 0.0 || s > MAX_SECS {
+                return Err(RpcError::invalid_params(format!("timeout must be more than 0 and at most {MAX_SECS} s")));
+            }
+            s
+        }
+        None => crate::config::delivery(&core.paths.config).wait_timeout.unwrap_or(180.0).clamp(0.0, MAX_SECS),
     };
-    let secs = if secs.is_finite() { secs.clamp(0.0, MAX_SECS) } else { 180.0 };
     Ok(seconds(Some(secs))?.unwrap_or_default())
 }
 
