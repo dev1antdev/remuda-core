@@ -289,6 +289,10 @@ AGENTS.md and CONTRIBUTING.md hold here too. Where this file says otherwise, thi
   the framework's Python, each image readable for a few milliseconds with none at all in between; a
   sweep called on a lone sighting of such an image found nothing to end, and the test then waited out
   the sleeper's 30 s. The end the test waits for is bounded at 2 s, so a miss fails at once.
+- Windows state files are this account's alone: `platform/windows.rs`'s `private_file` and
+  `open_state_temp` set a DACL of the owner and SYSTEM, protected from the directory's inherited
+  ACEs (`restrict`), where upstream leaves them inherited; a file that cannot be restricted is
+  removed. `paths.rs` keeps only its test of the state temp.
 - The hints and help say how to start our core, not Herdr's: `platform/windows.rs`,
   `platform/windows_session.rs`, `platform/macos_session.rs`, `cli/server.rs`'s `--fresh` help and
   its line about this shell's environment, `src/SKILL.md`'s Windows conflict, macOS login and
