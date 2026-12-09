@@ -437,7 +437,14 @@ fn restrict(path: &Path) -> io::Result<()> {
 }
 
 pub(crate) fn open_state_temp(path: &Path) -> io::Result<File> {
-    std::fs::OpenOptions::new().write(true).create(true).truncate(true).open(path)
+    let file = std::fs::OpenOptions::new().write(true).create(true).truncate(true).open(path)?;
+    if let Err(e) = restrict(path) {
+        // Never leave a state file it could not keep private.
+        drop(file);
+        let _ = std::fs::remove_file(path);
+        return Err(e);
+    }
+    Ok(file)
 }
 
 pub fn is_link(metadata: &std::fs::Metadata) -> bool {
@@ -1305,6 +1312,25 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("file");
         let _file = private_file(&path).unwrap();
+        assert_private(&path);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn the_state_temp_is_private_even_when_it_already_exists() {
+        let dir = std::env::temp_dir().join(format!("rc-state-temp-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("terminals.tmp");
+        let first = open_state_temp(&path).unwrap();
+        assert_private(&path);
+        drop(first);
+        let _again = open_state_temp(&path).unwrap();
+        assert_private(&path);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// Its DACL grants its owner and SYSTEM only, protected from the directory's ACEs.
+    fn assert_private(path: &Path) {
         unsafe {
             let mut needed = 0;
             let name = wide(path.as_os_str());
@@ -1333,6 +1359,5 @@ mod tests {
             .unwrap();
             assert_eq!(acl.AceCount, 2, "its owner and SYSTEM, nobody else");
         }
-        std::fs::remove_dir_all(&dir).unwrap();
     }
 }
