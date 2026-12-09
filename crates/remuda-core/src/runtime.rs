@@ -882,10 +882,17 @@ impl Core {
             v.conn.with(|out| out.finish(v.channel, end.to_string().as_bytes()));
         }
         st.relays.remove(&id);
-        if let Some(snapshot) = st.screens.remove(&id).and_then(|s| s.snapshot())
-            && let Err(e) = write_atomic(&self.snapshot_path(id), &snapshot)
-        {
-            let _ = writeln!(io::stderr(), "core: cannot save screen of {}: {e}", crate::terminals::address(id));
+        if let Some(screen) = st.screens.remove(&id) {
+            // Kept for the parent's note: restoring the saved screen there would
+            // walk its whole history with the state lock held.
+            if let Some(t) = st.reg.terminals.get_mut(&id) {
+                t.last_lines = crate::notes::last_lines(&screen.plain_text());
+            }
+            if let Some(snapshot) = screen.snapshot()
+                && let Err(e) = write_atomic(&self.snapshot_path(id), &snapshot)
+            {
+                let _ = writeln!(io::stderr(), "core: cannot save screen of {}: {e}", crate::terminals::address(id));
+            }
         }
         // `--rm`: gone now, unless its parent is waiting for the exit code.
         let rm = st.reg.terminals.get(&id).is_some_and(|t| {
@@ -902,17 +909,6 @@ impl Core {
     pub fn prune(&self, st: &mut State) {
         for gone in st.reg.expired(now_ms()) {
             self.remove(st, gone);
-        }
-    }
-
-    /// The screen text of a live or finished terminal.
-    pub fn screen_text(&self, st: &State, id: u32) -> Option<String> {
-        match st.screens.get(&id) {
-            Some(screen) => Some(screen.plain_text()),
-            None => std::fs::read(self.snapshot_path(id))
-                .ok()
-                .and_then(|bytes| Screen::restore(&bytes, self.history_bytes()))
-                .map(|s| s.plain_text()),
         }
     }
 
