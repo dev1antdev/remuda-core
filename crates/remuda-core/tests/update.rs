@@ -95,6 +95,7 @@ fn update_from_a_file_swaps_rc_and_keeps_everything_running() {
     std::fs::copy(BIN, dir.join("remuda-core")).unwrap();
     std::os::unix::fs::symlink("remuda-core", dir.join("rc")).unwrap();
     s.bin = dir.join("rc"); // run as `rc`, the way people do
+    s.json(&["server", "start"]);
     let t = run(&s, &["sh", "-c", "echo before; while read l; do echo got-$l; done"]);
     let pid = s.json(&["server", "status"])["pid"].clone();
 
