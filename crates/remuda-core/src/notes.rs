@@ -37,7 +37,7 @@ fn stuck(t: &Terminal) -> bool {
 
 /// The last lines a plain program wrote, for its exit note: blanks dropped,
 /// long lines cut, no control characters (the note is typed in).
-fn last_lines(text: &str) -> Vec<String> {
+pub(crate) fn last_lines(text: &str) -> Vec<String> {
     const LINES: usize = 20;
     const WIDTH: usize = 300;
     let mut lines: Vec<String> = text
@@ -96,19 +96,19 @@ fn note(t: &Terminal, address: &str, last: &[String]) -> String {
     format!("<rc>{address}{name} {what}{gap}{look}: rc read {address}</rc>")
 }
 
-impl Core {
-    /// The note about child `id`, called `address` by its parent.
-    fn note_for(&self, st: &State, id: u32, address: &str) -> String {
-        let t = &st.reg.terminals[&id];
-        // Any end the parent hasn't seen is news, a success too: a background
-        // build that worked is what it waits to hear. A plain program's shows its last lines.
-        let last = match !t.is_live() && !t.reported {
-            true => last_lines(&self.screen_text(st, id).unwrap_or_default()),
-            false => Vec::new(),
-        };
-        note(t, address, &last)
-    }
+/// The note about child `t`, called `address` by its parent.
+fn note_for(t: &Terminal, address: &str) -> String {
+    // Any end the parent hasn't seen is news, a success too: a background
+    // build that worked is what it waits to hear. A plain program's shows the
+    // last lines kept when it exited.
+    let last = match !t.is_live() && !t.reported {
+        true => t.last_lines.as_slice(),
+        false => &[],
+    };
+    note(t, address, last)
+}
 
+impl Core {
     /// Something notable happened to `id` (a turn ended, it got stuck, it exited).
     pub fn news(&self, st: &mut State, id: u32) {
         let Some(t) = st.reg.terminals.get_mut(&id) else { return };
@@ -196,7 +196,9 @@ impl Core {
                     }
                     let notes: Vec<String> = kids
                         .iter()
-                        .map(|id| self.note_for(&st, *id, &format!("{called}/{}", crate::terminals::address(*id))))
+                        .map(|id| {
+                            note_for(&st.reg.terminals[id], &format!("{called}/{}", crate::terminals::address(*id)))
+                        })
                         .collect();
                     for id in &kids {
                         let t = st.reg.terminals.get_mut(id).expect("listed");
@@ -275,7 +277,7 @@ impl Core {
                     return Ok((Vec::new(), Vec::new()));
                 }
                 let mut text: Vec<String> =
-                    kids.iter().map(|id| self.note_for(st, *id, &st.reg.terminals[id].address)).collect();
+                    kids.iter().map(|id| note_for(&st.reg.terminals[id], &st.reg.terminals[id].address)).collect();
                 text.extend(afar.iter().cloned());
                 let bracketed = st.screens.get(&parent).is_some_and(|s| s.dec_mode(2004));
                 let told = kids.iter().map(|id| (*id, st.reg.terminals[id].news)).collect::<Vec<_>>();
@@ -366,6 +368,24 @@ mod tests {
         assert_eq!(
             note(&r.terminals[&id], "t1", &last),
             "<rc>t1 reviewer exited (exit 3). Last lines:\na\nb[201~\tc\nRead: rc read t1</rc>"
+        );
+    }
+
+    #[test]
+    fn an_exit_note_shows_the_lines_kept_when_it_exited() {
+        let mut r = Registry::default();
+        let id = r.create(NewTerminal { argv: vec!["x".into()], ..Default::default() }, 0).unwrap();
+        r.terminals.get_mut(&id).unwrap().last_lines = vec!["all green".into()];
+        r.finish(id, Some(0), None, "exited", 1);
+        assert_eq!(
+            note_for(&r.terminals[&id], "t1"),
+            "<rc>t1 exited (exit 0). Last lines:\nall green\nRead: rc read t1</rc>"
+        );
+        r.terminals.get_mut(&id).unwrap().reported = true;
+        assert_eq!(
+            note_for(&r.terminals[&id], "t1"),
+            "<rc>t1 exited (exit 0). Read: rc read t1</rc>",
+            "it reported itself: no need to show its last lines"
         );
     }
 

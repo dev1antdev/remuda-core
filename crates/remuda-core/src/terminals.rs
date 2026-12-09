@@ -46,6 +46,11 @@ pub struct Terminal {
     pub reason: Option<String>,
     pub created_ms: u64,
     pub finished_ms: Option<u64>,
+    /// The last lines a plain program printed, kept when it exited: its
+    /// parent's note shows them without restoring its saved screen, which
+    /// would hold the state lock through a deep history.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub last_lines: Vec<String>,
     /// "exact", or "inexact" after a core crash (older history may be missing).
     pub screen: String,
     pub cols: u16,
@@ -289,6 +294,7 @@ impl Registry {
                 reason: None,
                 created_ms: now_ms,
                 finished_ms: None,
+                last_lines: Vec::new(),
                 screen: "exact".into(),
                 cols: new.cols,
                 rows: new.rows,
@@ -430,6 +436,7 @@ const PRIVATE: &[&str] = &[
     "noted",
     "seen_ms",
     "told_parent",
+    "last_lines",
     "scope",
     "holder",
     "printed",
