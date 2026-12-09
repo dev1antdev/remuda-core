@@ -385,9 +385,55 @@ pub fn private_dir(path: &Path) -> io::Result<()> {
     std::fs::create_dir_all(path)
 }
 
-/// A new file with the user state directory's inherited permissions.
+/// A new file only this account and SYSTEM can read or write, even in a
+/// directory whose permissions are wider: Windows has no file mode, so an
+/// explicit DACL that inherits nothing stands in for Unix's 0600.
 pub fn private_file(path: &Path) -> io::Result<File> {
-    std::fs::OpenOptions::new().write(true).create_new(true).open(path)
+    let file = std::fs::OpenOptions::new().write(true).create_new(true).open(path)?;
+    if let Err(e) = restrict(path) {
+        // Never leave behind a file it could not keep private.
+        drop(file);
+        let _ = std::fs::remove_file(path);
+        return Err(e);
+    }
+    Ok(file)
+}
+
+/// The DACL of a private file: its owner and SYSTEM, protected from the
+/// directory's inherited ACEs.
+fn restrict(path: &Path) -> io::Result<()> {
+    use windows_sys::Win32::Security::Authorization::*;
+    use windows_sys::Win32::Security::*;
+    unsafe {
+        let sddl = wide(std::ffi::OsStr::new("D:P(A;;FA;;;SY)(A;;FA;;;OW)"));
+        let mut sd = null_mut();
+        check(ConvertStringSecurityDescriptorToSecurityDescriptorW(
+            sddl.as_ptr(),
+            SDDL_REVISION_1,
+            &mut sd,
+            null_mut(),
+        ))?;
+        let (mut present, mut defaulted, mut dacl) = (0, 0, null_mut());
+        let got = check(GetSecurityDescriptorDacl(sd, &mut present, &mut dacl, &mut defaulted));
+        let error = match got {
+            Ok(()) => SetNamedSecurityInfoW(
+                wide(path.as_os_str()).as_ptr(),
+                SE_FILE_OBJECT,
+                DACL_SECURITY_INFORMATION | PROTECTED_DACL_SECURITY_INFORMATION,
+                null_mut(),
+                null_mut(),
+                dacl,
+                null_mut(),
+            ),
+            Err(_) => GetLastError(),
+        };
+        LocalFree(sd.cast());
+        got?;
+        match error {
+            0 => Ok(()),
+            e => Err(io::Error::from_raw_os_error(e as i32)),
+        }
+    }
 }
 
 pub fn is_link(metadata: &std::fs::Metadata) -> bool {
@@ -1239,5 +1285,48 @@ pub mod console {
             }
             Some(buf[..got as usize].to_vec())
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use windows_sys::Win32::Security::*;
+
+    #[test]
+    fn a_private_file_keeps_a_dacl_of_its_own() {
+        let dir = std::env::temp_dir().join(format!("rc-private-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("file");
+        let _file = private_file(&path).unwrap();
+        unsafe {
+            let mut needed = 0;
+            let name = wide(path.as_os_str());
+            GetFileSecurityW(name.as_ptr(), DACL_SECURITY_INFORMATION, null_mut(), 0, &mut needed);
+            let mut sd = vec![0u8; needed as usize];
+            check(GetFileSecurityW(
+                name.as_ptr(),
+                DACL_SECURITY_INFORMATION,
+                sd.as_mut_ptr().cast(),
+                needed,
+                &mut needed,
+            ))
+            .unwrap();
+            let (mut present, mut defaulted, mut dacl) = (0, 0, null_mut());
+            check(GetSecurityDescriptorDacl(sd.as_mut_ptr().cast(), &mut present, &mut dacl, &mut defaulted)).unwrap();
+            let (mut control, mut revision) = (0, 0);
+            check(GetSecurityDescriptorControl(sd.as_mut_ptr().cast(), &mut control, &mut revision)).unwrap();
+            assert_ne!(control & SE_DACL_PROTECTED, 0, "the directory's permissions do not reach it");
+            let mut acl: ACL_SIZE_INFORMATION = zeroed();
+            check(GetAclInformation(
+                dacl,
+                (&raw mut acl).cast(),
+                size_of::<ACL_SIZE_INFORMATION>() as u32,
+                AclSizeInformation,
+            ))
+            .unwrap();
+            assert_eq!(acl.AceCount, 2, "its owner and SYSTEM, nobody else");
+        }
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 }
