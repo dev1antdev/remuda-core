@@ -120,10 +120,6 @@ pub struct Conn {
     pub wake: tokio::sync::Notify,
     /// It fell too far behind (`MAX_CONTROL`): the connection must end.
     pub overflowed: tokio::sync::Notify,
-    /// The reader is gone: nothing new may be registered on it. Set by
-    /// `Core::detach` under the state lock, so a call still in flight either
-    /// registers before the detach takes it or sees it and registers nothing.
-    ended: std::sync::atomic::AtomicBool,
     next_channel: std::sync::atomic::AtomicU32,
     /// Its reader ended: calls still running for it must not leave state behind.
     pub gone: std::sync::atomic::AtomicBool,
@@ -132,6 +128,12 @@ pub struct Conn {
     pub puts_pending: std::sync::Mutex<std::collections::HashMap<String, (usize, bool)>>,
     /// The core ends it: it misbehaved.
     pub end: tokio::sync::Notify,
+    /// A viewer on it may have a resize repaint waiting, so its writer must look in the state.
+    pub repaints: std::sync::atomic::AtomicBool,
+    /// The reader is gone: nothing new may be registered on it. Set by
+    /// `Core::detach` under the state lock, so a call still in flight either
+    /// registers before the detach takes it or sees it and registers nothing.
+    ended: std::sync::atomic::AtomicBool,
 }
 
 impl Conn {
@@ -172,6 +174,8 @@ struct Stream {
     credit: usize,
     /// The program ended: CLOSE (with this reason) once `pending` is out.
     ending: Option<Vec<u8>>,
+    /// This channel is relayed to another core.
+    relayed: bool,
 }
 
 /// What one connection still has to send. Control frames always go first;
@@ -210,8 +214,19 @@ impl Outbox {
                 paused: false,
                 credit: WINDOW,
                 ending: None,
+                relayed: false,
             },
         );
+    }
+
+    pub fn set_relayed(&mut self, channel: u32, relayed: bool) {
+        if let Some(s) = self.streams.get_mut(&channel) {
+            s.relayed = relayed;
+        }
+    }
+
+    pub fn is_relayed(&self, channel: u32) -> bool {
+        self.streams.get(&channel).is_some_and(|s| s.relayed)
     }
 
     /// Attach output must wait until the reply installs the receiver's channel mapping.
@@ -263,7 +278,10 @@ impl Outbox {
     /// its last screen is what the viewer most wants to see).
     pub fn finish(&mut self, channel: u32, reason: &[u8]) {
         match self.streams.get_mut(&channel) {
-            Some(s) => s.ending = Some(reason.to_vec()),
+            Some(s) => {
+                s.relayed = false;
+                s.ending = Some(reason.to_vec());
+            }
             None => self.control(encode(channel, CLOSE, reason)),
         }
     }
@@ -378,23 +396,6 @@ mod tests {
         assert_eq!(size[4], RESIZE);
         assert_eq!(&size[HEADER..], &[100, 0, 40, 0]);
         assert_eq!(&out.next_frame().unwrap()[HEADER..], b"\x18latest");
-        assert!(out.next_frame().is_none());
-    }
-
-    #[test]
-    fn an_idle_stream_sends_its_ordered_resize_before_anything_else() {
-        let mut out = Outbox::default();
-        out.open(1);
-        out.ordered_resize(1, &[80, 0, 24, 0]);
-        let frame = out.next_frame().expect("an idle resize is not held for data");
-        assert_eq!((frame[4], &frame[HEADER..]), (RESIZE, &[80u8, 0, 24, 0][..]));
-
-        // A stream that ends right after the resize delivers it before CLOSE.
-        out.ordered_resize(1, &[90, 0, 30, 0]);
-        out.finish(1, b"{}");
-        let frame = out.next_frame().expect("resize before CLOSE");
-        assert_eq!((frame[4], &frame[HEADER..]), (RESIZE, &[90u8, 0, 30, 0][..]));
-        assert_eq!(out.next_frame().expect("CLOSE")[4], CLOSE);
         assert!(out.next_frame().is_none());
     }
 
@@ -524,5 +525,22 @@ mod tests {
 
         // Too far behind: the backlog is dropped so the caller can repaint.
         assert!(!out.data(1, &vec![b'b'; MAX_PENDING]));
+    }
+
+    #[test]
+    fn an_idle_stream_sends_its_ordered_resize_before_anything_else() {
+        let mut out = Outbox::default();
+        out.open(1);
+        out.ordered_resize(1, &[80, 0, 24, 0]);
+        let frame = out.next_frame().expect("an idle resize is not held for data");
+        assert_eq!((frame[4], &frame[HEADER..]), (RESIZE, &[80u8, 0, 24, 0][..]));
+
+        // A stream that ends right after the resize delivers it before CLOSE.
+        out.ordered_resize(1, &[90, 0, 30, 0]);
+        out.finish(1, b"{}");
+        let frame = out.next_frame().expect("resize before CLOSE");
+        assert_eq!((frame[4], &frame[HEADER..]), (RESIZE, &[90u8, 0, 30, 0][..]));
+        assert_eq!(out.next_frame().expect("CLOSE")[4], CLOSE);
+        assert!(out.next_frame().is_none());
     }
 }

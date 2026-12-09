@@ -10,16 +10,164 @@ mod unix;
 #[cfg(unix)]
 pub use unix::*;
 
-#[cfg(target_os = "linux")]
-mod linux_login;
+#[cfg(unix)]
+mod unix_resume;
+#[cfg(unix)]
+pub(crate) use unix_resume::*;
+#[cfg(windows)]
+mod windows_resume;
+#[cfg(windows)]
+pub(crate) use windows_resume::*;
+
+pub(crate) struct ResumeProcess {
+    pub identity: crate::resume::Identity,
+    pub parent: u32,
+    pub user: String,
+}
+
+pub(crate) enum ProcessState {
+    Alive(ResumeProcess),
+    Gone,
+    Unknown,
+}
+
+pub(crate) fn resume_env(key: &std::ffi::OsStr) -> bool {
+    environment_key_eq(key, crate::resume::TOKEN)
+}
+
+pub(crate) fn resume_executable() -> std::io::Result<std::path::PathBuf> {
+    let exe = std::env::current_exe()?;
+    if exe.is_file() {
+        return Ok(exe);
+    }
+    #[cfg(target_os = "linux")]
+    {
+        use std::os::unix::ffi::OsStrExt;
+        if let Some(path) = exe.as_os_str().as_bytes().strip_suffix(b" (deleted)") {
+            let path = std::path::Path::new(std::ffi::OsStr::from_bytes(path));
+            if path.is_file() {
+                return Ok(path.to_path_buf());
+            }
+        }
+    }
+    Err(std::io::ErrorKind::NotFound.into())
+}
+
 #[cfg(target_os = "linux")]
 pub mod systemd;
+#[cfg(unix)]
+mod unix_login;
 
-/// Only a new SSH-started Linux core imports login settings; holders inherit the core.
-#[allow(unused_variables)]
-pub fn core_environment(cmd: &mut std::process::Command, state: &std::path::Path) {
-    #[cfg(target_os = "linux")]
-    linux_login::apply(cmd, state);
+const SESSION_PATHS: &[&str] = &[
+    "HOME",
+    "USERPROFILE",
+    "APPDATA",
+    "LOCALAPPDATA",
+    "XDG_STATE_HOME",
+    "XDG_CONFIG_HOME",
+    "XDG_DATA_HOME",
+    "XDG_RUNTIME_DIR",
+    "RC_SESSION",
+    "RC_SOCKET",
+];
+
+pub(crate) const LOGIN_CAPTURE: &str = "RC_LOGIN_CAPTURE";
+
+const CORE_INPUTS: &[&str] = &[
+    "RC_SESSION",
+    "RC_SOCKET",
+    "RC_INSTALL_DIR",
+    "RC_RELEASES_URL",
+    "XDG_CONFIG_HOME",
+    "XDG_DATA_HOME",
+    "XDG_STATE_HOME",
+    "XDG_RUNTIME_DIR",
+    "RC_DRAFT_MS",
+    "RC_FOREGROUND_MS",
+    "RC_HEARTBEAT_MS",
+    "RC_HOLDER_GRACE_MS",
+    "RC_IMAGE_ANSWER_MS",
+    "RC_QUIET_MS",
+    "RC_READY_MS",
+    "RC_RECONNECT_MS",
+    "RC_RETAIN_MS",
+    "RC_SETTLE_MS",
+    "RC_SPAWN_MS",
+    "RC_SSH",
+    "RC_STARTED_MS",
+    "RC_STITCH_MS",
+];
+
+pub(crate) fn capturing_login() -> bool {
+    #[cfg(unix)]
+    return std::env::var_os(LOGIN_CAPTURE).is_some();
+    #[cfg(windows)]
+    false
+}
+
+pub(crate) fn dump_login_environment() -> Option<i32> {
+    #[cfg(unix)]
+    return unix_login::maybe_dump();
+    #[cfg(windows)]
+    None
+}
+
+/// Build the new core's environment. Return whether it replaces the launcher's environment.
+pub(crate) fn core_environment(cmd: &mut std::process::Command, state: &std::path::Path, implicit: bool) -> bool {
+    #[cfg(unix)]
+    if let Some(env) = unix_login::environment(cmd.get_program(), state, implicit) {
+        if !implicit {
+            for (key, _) in std::env::vars_os() {
+                if !env.contains_key(&key) {
+                    cmd.env_remove(key);
+                }
+            }
+        }
+        cmd.envs(env);
+    }
+    #[cfg(windows)]
+    if implicit {
+        let mut env = std::collections::BTreeMap::new();
+        if let Err(error) = windows_env::refresh(&mut env) {
+            use std::io::Write;
+            if let Ok(mut log) = std::fs::OpenOptions::new().create(true).append(true).open(state.join("core.log")) {
+                let _ = writeln!(log, "core: cannot read Windows user environment: {error}");
+            }
+            for name in [
+                "SystemRoot",
+                "windir",
+                "ComSpec",
+                "PATHEXT",
+                "SystemDrive",
+                "TEMP",
+                "TMP",
+                "PATH",
+                "ProgramFiles",
+                "ProgramFiles(x86)",
+                "ProgramW6432",
+                "ProgramData",
+                "CommonProgramFiles",
+                "CommonProgramFiles(x86)",
+                "CommonProgramW6432",
+                "OS",
+                "PROCESSOR_ARCHITECTURE",
+                "NUMBER_OF_PROCESSORS",
+            ] {
+                if !env.keys().any(|key| key.eq_ignore_ascii_case(name))
+                    && let Ok(value) = std::env::var(name)
+                {
+                    env.insert(name.into(), value);
+                }
+            }
+        }
+        cmd.env_clear().envs(env);
+        for &name in CORE_INPUTS.iter().chain(&["USERPROFILE", "LOCALAPPDATA", "APPDATA", "USERNAME"]) {
+            if let Some(value) = std::env::var_os(name) {
+                cmd.env(name, value);
+            }
+        }
+    }
+    implicit
 }
 
 #[cfg(target_os = "macos")]
@@ -172,10 +320,10 @@ pub fn verify_release_bundle(path: &std::path::Path) -> std::io::Result<()> {
 
 /// macOS cores leave the app's process coalition; holders inherit the core's.
 #[cfg_attr(not(target_os = "macos"), allow(unused_variables))]
-pub fn spawn_core_job(cmd: &mut std::process::Command, log: &std::path::Path) -> bool {
+pub fn spawn_core_job(cmd: &mut std::process::Command, log: &std::path::Path, clean: bool) -> bool {
     #[cfg(target_os = "macos")]
     if cmd.get_args().next() == Some(std::ffi::OsStr::new("serve")) {
-        return macos_launchd::spawn(cmd, log);
+        return macos_launchd::spawn(cmd, log, clean);
     }
     false
 }
@@ -289,20 +437,8 @@ pub(crate) fn restored_environment(
     let forwarded = SSH_LOGIN.iter().any(|name| current.contains_key(OsStr::new(name)));
     let named = environment_key_eq;
     let local = |key: &OsStr| {
-        let paths = [
-            "HOME",
-            "USERPROFILE",
-            "APPDATA",
-            "LOCALAPPDATA",
-            "XDG_STATE_HOME",
-            "XDG_CONFIG_HOME",
-            "XDG_DATA_HOME",
-            "XDG_RUNTIME_DIR",
-            "RC_SESSION",
-            "RC_SOCKET",
-        ];
         #[allow(unused_mut)]
-        let mut keep = paths.iter().any(|name| named(key, name));
+        let mut keep = SESSION_PATHS.iter().any(|name| named(key, name));
         #[cfg(target_os = "linux")]
         {
             keep |= systemd::SERVICE.iter().any(|name| named(key, name));
@@ -320,9 +456,17 @@ pub(crate) fn restored_environment(
         if named(key, "XPC_FLAGS") {
             return true;
         }
-        [crate::sweep::VAR, crate::sweep::RUNTIME, "RC_LAUNCHD_DIRECT", "RC_LAUNCHD_DETACH", "_RC_RESPONSIBLE_PID"]
-            .iter()
-            .any(|name| named(key, name))
+        [
+            crate::sweep::VAR,
+            crate::sweep::RUNTIME,
+            "RC_LAUNCHD_DIRECT",
+            "RC_LAUNCHD_DETACH",
+            "_RC_RESPONSIBLE_PID",
+            LOGIN_CAPTURE,
+            crate::resume::TOKEN,
+        ]
+        .iter()
+        .any(|name| named(key, name))
     };
     let mut env: std::collections::BTreeMap<_, _> =
         saved.into_iter().filter(|(key, _)| !local(key) && !discarded(key)).collect();

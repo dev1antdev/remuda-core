@@ -2,7 +2,7 @@
 //! state files are read and written.
 
 use crate::rpc::RpcError;
-use std::io;
+use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 
 /// Where one core keeps its socket and state. `RC_SESSION` names an isolated core.
@@ -68,21 +68,12 @@ pub fn read_state<T: serde::de::DeserializeOwned + Default>(path: &Path) -> io::
 }
 
 pub fn write_atomic(path: &Path, bytes: &[u8]) -> io::Result<()> {
-    use std::io::Write;
-    let dir = path.parent().ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "a file, not a folder"))?;
-    let name = path.file_name().ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "a file name"))?;
-    let tmp = dir.join(format!(".{}.{}.tmp", name.to_string_lossy(), crate::platform::random_hex()));
-    let result = (|| {
-        let mut file = crate::platform::private_file(&tmp)?;
-        file.write_all(bytes)?;
-        file.sync_all()?;
-        drop(file);
-        std::fs::rename(&tmp, path)
-    })();
-    if result.is_err() {
-        let _ = std::fs::remove_file(&tmp);
-    }
-    result
+    let tmp = path.with_extension("tmp");
+    let mut file = crate::platform::open_state_temp(&tmp)?;
+    file.write_all(bytes)?;
+    file.sync_all()?;
+    drop(file);
+    std::fs::rename(tmp, path)
 }
 
 /// Hex digits in a holder's socket name.
@@ -123,6 +114,18 @@ mod tests {
     }
 
     #[test]
+    fn a_session_name_is_trimmed_and_must_fit_in_a_path() {
+        let s = |raw: Option<&str>| super::session(raw.map(Into::into)).ok();
+        assert_eq!(s(Some("smoke ")).as_deref(), Some("smoke"), "cmd's set keeps the space");
+        assert_eq!(s(None).as_deref(), Some("default"));
+        assert_eq!(s(Some("  ")).as_deref(), Some("default"));
+        assert_eq!(s(Some("MyTest")).as_deref(), Some("MyTest"), "names that worked keep working");
+        for bad in ["a/b", r"a\b", "a:b", "..", "a\tb"] {
+            assert_eq!(s(Some(bad)), None, "{bad:?}");
+        }
+    }
+
+    #[test]
     fn a_symlink_at_a_predictable_temp_name_is_not_followed() {
         let dir = std::env::temp_dir().join(format!("rc-state-symlink-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
@@ -138,17 +141,5 @@ mod tests {
         #[cfg(unix)]
         assert_eq!(std::fs::metadata(&target).unwrap().permissions().mode() & 0o777, 0o600);
         std::fs::remove_dir_all(dir).unwrap();
-    }
-
-    #[test]
-    fn a_session_name_is_trimmed_and_must_fit_in_a_path() {
-        let s = |raw: Option<&str>| super::session(raw.map(Into::into)).ok();
-        assert_eq!(s(Some("smoke ")).as_deref(), Some("smoke"), "cmd's set keeps the space");
-        assert_eq!(s(None).as_deref(), Some("default"));
-        assert_eq!(s(Some("  ")).as_deref(), Some("default"));
-        assert_eq!(s(Some("MyTest")).as_deref(), Some("MyTest"), "names that worked keep working");
-        for bad in ["a/b", r"a\b", "a:b", "..", "a\tb"] {
-            assert_eq!(s(Some(bad)), None, "{bad:?}");
-        }
     }
 }

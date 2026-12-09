@@ -153,6 +153,7 @@ async fn automatic_input_survives_relays_but_not_a_capability_downgrade() {
         let conn = Arc::new(Conn::default());
         conn.with(|out| out.open(7));
         let (old_frames, mut old_rx) = mpsc::unbounded_channel();
+        conn.outbox().set_relayed(7, true);
         core.lock().relayed.insert(
             (conn_key(&conn), 7),
             Relayed {
@@ -217,6 +218,10 @@ async fn reattach_applies_missed_sizes_without_replaying_delivered_activity() {
     for (ch, active_at, target, via) in
         [(7, now - Duration::from_secs(1), "t1", &old), (8, now, "t1", &old), (9, now, "t2", &line)]
     {
+        conn.with(|out| {
+            out.open(ch);
+            out.set_relayed(ch, true);
+        });
         core.lock().relayed.insert(
             (conn_key(&conn), ch),
             Relayed {
@@ -293,7 +298,7 @@ async fn reconnect_rejects_downgrade_before_mapping_fallback_data() {
         let request: Value = serde_json::from_slice(&request[wire::HEADER..]).unwrap();
         line.take_reply(json!({"id": request["id"], "result": {"channel": 9, "resize_notifications": false}}));
         // Model buffered DATA consumed before the awakened caller can run.
-        if let Some((sink, here)) = lock(&line.streams).get(&9) {
+        if let Some(Stream { sink: (sink, here), .. }) = lock(&line.streams).get(&9) {
             sink.with(|out| {
                 out.data(*here, b"unsupported fallback paint");
             });
@@ -476,8 +481,88 @@ fn remote_misses_and_renames_keep_subscribers_on_the_current_machine() {
 
 #[test]
 fn the_line_lost_notice_shows_even_if_the_line_dropped_mid_sequence() {
-    let mut screen = ghostty_vt::Terminal::new(80, 24, 0);
-    screen.write(b"\x1b_Gm=1;AAAA");
-    screen.write(lost_notice("rohan").as_bytes());
-    assert!(screen.plain_text().contains("[line to rohan lost"));
+    let mut peer = ghostty_vt::Terminal::new(48, 3, 1 << 20);
+    peer.write(b"top-row\r\nsecond-row\r\nbottom-row");
+    let mut viewer = ghostty_vt::Terminal::new(48, 3, 1 << 20);
+    viewer.write(&peer.paint(0));
+    let before = viewer.plain_text();
+    viewer.write(b"\x1b_Gm=1;AAAA");
+    viewer.write(lost_notice("rohan", 48).as_bytes());
+    assert!(viewer.plain_text().contains("[line to rohan lost; reconnecting...]"));
+    viewer.write(&peer.paint(0));
+    let after = viewer.plain_text();
+    assert_eq!(after, before, "the notice must not add lines to scrollback");
+}
+
+#[test]
+fn the_line_lost_notice_fits_narrow_grids_without_changing_autowrap() {
+    for (cols, text) in [(11, "[line lost]"), (4, "lost"), (1, "!"), (0, "!")] {
+        for wrap in [true, false] {
+            let mut viewer = ghostty_vt::Terminal::new(cols.max(1), 2, 1 << 20);
+            viewer.write(if wrap { b"\x1b[?7h" } else { b"\x1b[?7l" });
+            assert_eq!(viewer.dec_mode(7), wrap);
+            viewer.write(b"x\r\ny");
+            viewer.write(lost_notice("rohan", u64::from(cols)).as_bytes());
+            assert_eq!(viewer.dec_mode(7), wrap);
+            assert_eq!(viewer.plain_text().trim_end(), format!("x\n{text}"), "width {cols}, autowrap {wrap}");
+            assert_eq!(viewer.paint(1), viewer.paint(0), "no scrollback at width {cols}, autowrap {wrap}");
+        }
+    }
+}
+
+#[test]
+fn frames_on_a_connection_that_never_relayed_do_not_wait_for_the_state_lock() {
+    let root = crate::test_tmp().join(format!("rc-relay-{}", crate::platform::random_hex()));
+    let paths = Paths {
+        socket: root.join("core.sock"),
+        holder_socket: root.join("holder.sock"),
+        state: root.clone(),
+        config: root.join("config.toml"),
+    };
+    paths.create_dirs().unwrap();
+    let core = Core::start(paths, crate::api::CoreInfo { id: "here".into(), name: "here".into() }).unwrap();
+    let conn = Arc::new(Conn::default());
+    // Stands in for output being parsed.
+    let parsing = core.lock();
+    let (done, credited) = std::sync::mpsc::channel();
+    let c = core.clone();
+    let credit =
+        std::thread::spawn(move || done.send(relay_in(&c, &conn, 7, wire::CREDIT, &1u32.to_le_bytes())).unwrap());
+    let relayed = credited.recv_timeout(std::time::Duration::from_secs(2));
+    drop(parsing);
+    credit.join().unwrap();
+    assert_eq!(relayed, Ok(false));
+    drop(core);
+    let _ = std::fs::remove_dir_all(root);
+}
+
+#[test]
+fn frames_on_a_local_channel_do_not_wait_for_the_state_lock_when_another_channel_is_relayed() {
+    let root = crate::test_tmp().join(format!("rc-relay-shared-{}", crate::platform::random_hex()));
+    let paths = Paths {
+        socket: root.join("core.sock"),
+        holder_socket: root.join("holder.sock"),
+        state: root.clone(),
+        config: root.join("config.toml"),
+    };
+    paths.create_dirs().unwrap();
+    let core = Core::start(paths, crate::api::CoreInfo { id: "here".into(), name: "here".into() }).unwrap();
+    let conn = Arc::new(Conn::default());
+    conn.with(|out| {
+        out.open(1);
+        out.set_relayed(1, true);
+        out.open(2);
+    });
+    // Stands in for output being parsed.
+    let parsing = core.lock();
+    let (done, credited) = std::sync::mpsc::channel();
+    let c = core.clone();
+    let credit =
+        std::thread::spawn(move || done.send(relay_in(&c, &conn, 2, wire::CREDIT, &1u32.to_le_bytes())).unwrap());
+    let relayed = credited.recv_timeout(std::time::Duration::from_secs(2));
+    drop(parsing);
+    credit.join().unwrap();
+    assert_eq!(relayed, Ok(false));
+    drop(core);
+    let _ = std::fs::remove_dir_all(root);
 }
