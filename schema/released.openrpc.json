@@ -946,7 +946,7 @@
           },
           "keep": {
             "default": false,
-            "description": "Replace a lost program with this machine’s shell, in place. Exit with a code and kill remain final.",
+            "description": "Recover a lost terminal in place using its OSC 7577 resume command or a shell. Ordinary exits and kills are final.",
             "type": "boolean"
           },
           "labels": {
@@ -1039,7 +1039,7 @@
             "type": "string"
           },
           "scrolled": {
-            "description": "Rows its output pushed into its history, at least: what the history grew by, exact while it has room, and one\nfor a write that left it no larger (at its limit libghostty counts no further, and a wrapped long line leaves\nno line break to count). More rows than the history and screen hold means some were dropped.",
+            "description": "Rows its output pushed into its history, at least: what the history grew by or the lines the write carried,\nwhichever is more, and one for a write with neither (at its limit libghostty counts no further, and a wrapped\nlong line leaves no line break to count). More rows than the history and screen hold means some were dropped.",
             "format": "uint64",
             "minimum": 0,
             "type": "integer"
@@ -1469,7 +1469,7 @@
           },
           "keep": {
             "default": false,
-            "description": "Replace a lost program with this machine’s shell, in place. Exit with a code and kill remain final.",
+            "description": "Recover a lost terminal in place using its OSC 7577 resume command or a shell. Ordinary exits and kills are final.",
             "type": "boolean"
           },
           "labels": {
@@ -1555,7 +1555,7 @@
             "type": "string"
           },
           "scrolled": {
-            "description": "Rows its output pushed into its history, at least: what the history grew by, exact while it has room, and one\nfor a write that left it no larger (at its limit libghostty counts no further, and a wrapped long line leaves\nno line break to count). More rows than the history and screen hold means some were dropped.",
+            "description": "Rows its output pushed into its history, at least: what the history grew by or the lines the write carried,\nwhichever is more, and one for a write with neither (at its limit libghostty counts no further, and a wrapped\nlong line leaves no line break to count). More rows than the history and screen hold means some were dropped.",
             "format": "uint64",
             "minimum": 0,
             "type": "integer"
@@ -1710,7 +1710,7 @@
       "name": "Apache-2.0"
     },
     "title": "remuda-core",
-    "version": "0.3.2"
+    "version": "0.4.0"
   },
   "methods": [
     {
@@ -2010,12 +2010,12 @@
           }
         },
         {
-          "description": "Replace lost programs with a shell in place, never re-run the original command.",
+          "description": "Recover a lost terminal in place using its OSC 7577 resume command, if available, or a shell.",
           "name": "keep",
           "required": false,
           "schema": {
             "default": false,
-            "description": "Replace lost programs with a shell in place, never re-run the original command.",
+            "description": "Recover a lost terminal in place using its OSC 7577 resume command, if available, or a shell.",
             "type": "boolean"
           }
         },
