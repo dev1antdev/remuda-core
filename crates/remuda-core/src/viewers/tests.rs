@@ -140,3 +140,38 @@ fn a_writer_with_no_repaint_waiting_does_not_wait_for_the_state_lock() {
     drop(core);
     let _ = std::fs::remove_dir_all(root);
 }
+
+#[test]
+fn a_write_that_scrolls_rows_off_a_full_history_counts_them() {
+    let root = crate::test_tmp().join(format!("rc-scrolled-{}", crate::platform::random_hex()));
+    let paths = crate::paths::Paths {
+        socket: root.join("core.sock"),
+        holder_socket: root.join("holder.sock"),
+        state: root.clone(),
+        config: root.join("config.toml"),
+    };
+    paths.create_dirs().unwrap();
+    std::fs::write(&paths.config, "history_mb = 0\n").unwrap();
+    let core = Core::start(paths, crate::api::CoreInfo { id: "test".into(), name: "test".into() }).unwrap();
+    let id = {
+        let mut st = core.lock();
+        let id = st
+            .reg
+            .create(
+                crate::terminals::NewTerminal { argv: vec!["sh".into()], cols: 80, rows: 5, ..Default::default() },
+                0,
+            )
+            .unwrap();
+        st.screens.insert(id, ghostty_vt::Terminal::new(80, 5, 0));
+        id
+    };
+    let lines: Vec<u8> = (0..100).flat_map(|i| format!("line {i}\n").into_bytes()).collect();
+    let mut st = core.lock();
+    core.output(&mut st, id, &lines);
+    // The history cannot grow, so every line scrolled a row off; a read must know
+    // they went, not only the room the write made.
+    assert_eq!(st.reg.terminals[&id].scrolled, 100);
+    drop(st);
+    drop(core);
+    let _ = std::fs::remove_dir_all(root);
+}
