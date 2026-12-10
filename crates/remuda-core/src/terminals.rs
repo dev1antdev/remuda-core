@@ -107,9 +107,9 @@ pub struct Terminal {
     /// were dropped, so a read reaching back that far is not complete.
     #[serde(default, skip_serializing_if = "is_zero")]
     pub printed: u64,
-    /// Rows its output pushed into its history, at least: what the history grew by, exact while it has room, and one
-    /// for a write that left it no larger (at its limit libghostty counts no further, and a wrapped long line leaves
-    /// no line break to count). More rows than the history and screen hold means some were dropped.
+    /// Rows its output pushed into its history, at least: what the history grew by or the lines the write carried,
+    /// whichever is more, and one for a write with neither (at its limit libghostty counts no further, and a wrapped
+    /// long line leaves no line break to count). More rows than the history and screen hold means some were dropped.
     #[serde(default, skip_serializing_if = "is_zero")]
     pub scrolled: u64,
     /// It used the full screen, whose history the app keeps to itself: once

@@ -187,8 +187,13 @@ impl Core {
             if recovering { relay.feed_to_ground(screen, bytes) } else { (relay.feed(screen, bytes), None) };
         if !scrolling && !bytes.is_empty() {
             let rows_after = screen.kept_history_rows();
+            // A write scrolls more rows off than the history grew by when it is at
+            // its limit: the lines it carries went too, and a read needs that count,
+            // not only the room they made. A wrapped line carries none, so it is 1.
+            let lines = bytes.iter().filter(|b| **b == b'\n').count() as u64;
+            let grew = rows_after.saturating_sub(rows_before) as u64;
             if let Some(t) = st.reg.terminals.get_mut(&id) {
-                t.scrolled += if rows_after > rows_before { (rows_after - rows_before) as u64 } else { 1 };
+                t.scrolled += grew.max(lines).max(1);
             }
         }
         let win32_input = relay.win32_input.take();

@@ -1039,7 +1039,7 @@
             "type": "string"
           },
           "scrolled": {
-            "description": "Rows its output pushed into its history, at least: what the history grew by, exact while it has room, and one\nfor a write that left it no larger (at its limit libghostty counts no further, and a wrapped long line leaves\nno line break to count). More rows than the history and screen hold means some were dropped.",
+            "description": "Rows its output pushed into its history, at least: what the history grew by or the lines the write carried,\nwhichever is more, and one for a write with neither (at its limit libghostty counts no further, and a wrapped\nlong line leaves no line break to count). More rows than the history and screen hold means some were dropped.",
             "format": "uint64",
             "minimum": 0,
             "type": "integer"
@@ -1555,7 +1555,7 @@
             "type": "string"
           },
           "scrolled": {
-            "description": "Rows its output pushed into its history, at least: what the history grew by, exact while it has room, and one\nfor a write that left it no larger (at its limit libghostty counts no further, and a wrapped long line leaves\nno line break to count). More rows than the history and screen hold means some were dropped.",
+            "description": "Rows its output pushed into its history, at least: what the history grew by or the lines the write carried,\nwhichever is more, and one for a write with neither (at its limit libghostty counts no further, and a wrapped\nlong line leaves no line break to count). More rows than the history and screen hold means some were dropped.",
             "format": "uint64",
             "minimum": 0,
             "type": "integer"
