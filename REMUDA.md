@@ -37,7 +37,8 @@ AGENTS.md and CONTRIBUTING.md hold here too. Where this file says otherwise, thi
   newer one is not made latest.
 - **Names** are ours, never Herdr's: the binary `remuda-core` with the command `rc`, `RC_*`
   variables, our own socket and state paths, the bundle id `dev.mardeus.remuda-core`.
-  `scripts/rebrand.sh` puts them in.
+  `scripts/rebrand.sh` puts them in. The one name of theirs a terminal carries is
+  `HC_TERMINAL_ID`, beside our own, for the programs that read it (`src/interop.rs`).
 - **The API** differs from herdr-core's in names: the error kind `rc_missing` (theirs
   `hc_missing`), the `<rc …>` notes an agent is typed, and the `RC_*` variables; and in what we
   add, listed below (`terminal.keys`'s `now`, `terminal.attach`'s `keep_size`, `terminal.read`'s
@@ -284,6 +285,14 @@ AGENTS.md and CONTRIBUTING.md hold here too. Where this file says otherwise, thi
   `terminal.read` takes `join` (API only, no CLI flag) and joins the rows when it is set, so a find crosses a
   word the program wrapped on the screen and in the history — the adapter's `PaneRecent` asks for it for the
   page's find over the scrollback. Without it the read is the physical rows it always was.
+- Every terminal carries herdr-core's `HC_TERMINAL_ID` beside `RC_TERMINAL_ID`, the same address, for a
+  program that knows only that name: Codex CLI forwards its copies through OSC 52 when it is set and non-empty
+  (openai/codex #65898), so a copy in a Codex pane on another machine reaches the viewer's clipboard. The name is
+  upstream's on purpose, as `TERM_PROGRAM=ghostty` is, and it sits in a file of ours that `rebrand.sh` leaves out.
+  Ours: `remuda-core/src/interop.rs` (`UPSTREAM_TERMINAL_ID`, `mark`, the unit tests and the rebrand tripwire)
+  and the end-to-end test in `tests/remuda.rs`; in upstream's files the `mark` line in `api/run.rs`'s
+  `terminal_env` (a first spawn and keep's replacement shell both pass through it) and `pub mod interop;` in
+  `lib.rs`; the exclusion in `scripts/rebrand.sh`.
 - `crates/remuda-core/src/sweep.rs`'s tests: `members_settled` wants a process found on three reads
   25 ms apart, since macOS's python3 is a stub that execs the developer directory's python3 and then
   the framework's Python, each image readable for a few milliseconds with none at all in between; a
