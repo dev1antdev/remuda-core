@@ -224,6 +224,7 @@ pub(crate) fn terminal_env(
     resume: Option<&crate::resume::Resume>,
 ) -> (BTreeMap<String, String>, String) {
     env.insert("RC_TERMINAL_ID".into(), crate::terminals::address(id));
+    crate::interop::mark(&mut env, &crate::terminals::address(id));
     env.insert("RC_TERMINAL_SOCKET".into(), core.paths.socket.display().to_string());
     let scope = crate::sweep::token();
     env.insert(crate::sweep::VAR.into(), scope.clone());

@@ -34,7 +34,7 @@ done
 # Text files only (-I), never vendored code, upstream's history and licenses, or our own files
 # that name upstream on purpose.
 git grep -l -z -I -e '' -- . ':!vendor' ':!CHANGELOG.md' ':!LICENSE' ':!distribution/notices' ':!distribution/windows' \
-  ':!REMUDA.md' ':!CLAUDE.md' ':!scripts/rebrand.sh' |
+  ':!REMUDA.md' ':!CLAUDE.md' ':!scripts/rebrand.sh' ':!crates/remuda-core/src/interop.rs' |
   xargs -0 perl -pi -e '
     s{herdrdev/herdr-core}{dev1antdev/remuda-core}g;
     s{dev\.herdr\.core}{dev.mardeus.remuda-core}g;

@@ -716,3 +716,15 @@ fn a_first_paint_while_a_full_screen_program_runs_replays_the_primary_history() 
     let raw = String::from_utf8_lossy(&v.raw);
     assert!(raw.contains("log-0"), "the primary screen's history was not replayed above the full-screen one");
 }
+
+/// Codex CLI forwards its copies through OSC 52 when upstream's terminal id is set (openai/codex
+/// #65898), which is what makes a copy in a Codex pane on another machine reach the browser.
+#[test]
+fn a_terminal_carries_the_upstream_id_beside_ours() {
+    let s = Session::new();
+    let name = remuda_core::interop::UPSTREAM_TERMINAL_ID;
+    let probe = format!("echo id=$RC_TERMINAL_ID up=${name}; sleep 100");
+    let t = run(&s, &["sh", "-c", &probe]);
+    let line = format!("id={t} up={t}");
+    wait_until(&format!("{line:?} in {t}"), || text(&s, &t).contains(&line));
+}
