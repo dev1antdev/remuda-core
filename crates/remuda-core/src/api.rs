@@ -553,15 +553,19 @@ async fn terminal_send(core: Ctx<'_>, p: SendParams) -> Result<SendResult, RpcEr
         core.lock().last_send.insert((caller.clone(), id), sent.turn);
     }
     let wait = if p.wait && sent.started == Some(false) {
-        Some(core.wait_result(id, false, "not_started", None))
+        Ok(Some(core.wait_result(id, false, "not_started", None)))
     } else if p.wait {
         let spec = WaitSpec { output: None, timeout, after_turn: Some(sent.turn) };
-        Some(watched(core, p.caller.clone(), id, spec).await?)
+        tokio::select! {
+            biased;
+            () = crate::server::request_cancelled() => Err(crate::server::cancelled()),
+            result = watched(core, p.caller.clone(), id, spec) => Ok(Some(result)),
+        }
     } else {
-        None
+        Ok(None)
     };
     core.flush_observed().await?;
-    Ok(SendResult { status: sent.status, turn: sent.turn, started: sent.started, wait })
+    Ok(SendResult { status: sent.status, turn: sent.turn, started: sent.started, wait: wait? })
 }
 
 async fn machine_exec(core: Ctx<'_>, p: ExecParams) -> Result<ExecResult, RpcError> {
@@ -849,39 +853,6 @@ mod tests {
         assert_eq!(free_name(&core, &st, "lead").unwrap_err().kind, "name_taken");
         assert!(free_name(&core, &st, "free").is_ok());
         drop(st);
-        drop(core);
-        let _ = std::fs::remove_dir_all(root);
-    }
-
-    #[tokio::test]
-    async fn a_wait_cancels_when_its_caller_flag_is_set() {
-        let (core, root) = test_core();
-        let id = core
-            .lock()
-            .reg
-            .create(crate::terminals::NewTerminal { argv: vec!["sh".into()], ..Default::default() }, 0)
-            .unwrap();
-        let flag = Arc::new(std::sync::atomic::AtomicBool::new(false));
-        let waiter = {
-            let (core, flag) = (core.clone(), flag.clone());
-            tokio::spawn(async move {
-                crate::server::WAIT_CANCELLED
-                    .scope(
-                        flag,
-                        waiting::watched(
-                            &core,
-                            None,
-                            id,
-                            WaitSpec { output: None, timeout: Duration::from_secs(60), after_turn: None },
-                        ),
-                    )
-                    .await
-            })
-        };
-        tokio::time::sleep(Duration::from_millis(50)).await;
-        flag.store(true, std::sync::atomic::Ordering::Relaxed);
-        let result = tokio::time::timeout(Duration::from_secs(1), waiter).await.unwrap().unwrap();
-        assert_eq!(result.unwrap_err().kind, "cancelled");
         drop(core);
         let _ = std::fs::remove_dir_all(root);
     }

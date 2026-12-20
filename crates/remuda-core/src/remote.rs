@@ -159,7 +159,7 @@ impl Line {
         self.frames.send(wire::encode(0, wire::DATA, req.as_bytes())).map_err(|_| lost())?;
         let reply = tokio::select! {
             biased;
-            err = crate::server::any_cancelled() => return Err(err),
+            () = crate::server::request_cancelled() => return Err(crate::server::cancelled()),
             reply = tokio::time::timeout(deadline, rx) => reply.map_err(|_| {
                 RpcError::new(
                     "unavailable",
@@ -401,7 +401,7 @@ async fn hold(core: &Arc<Core>, m: &Machine, mut d: crate::machines::Dialed) {
     // Silence is no bytes at all: a big frame on a slow link keeps flowing.
     let heard = wire::Heard::default();
     let mut stdout = heard.watch(&mut d.stdout);
-    let mut sends = crate::server::Sends::default();
+    let mut inflight = crate::server::Inflight::default();
     loop {
         let (channel, kind, payload) = tokio::select! {
             () = &mut refresh => break,
@@ -429,19 +429,12 @@ async fn hold(core: &Arc<Core>, m: &Machine, mut d: crate::machines::Dialed) {
                         }
                     }
                     None => line.take_reply(message),
-                    Some("$/cancelRequest") => sends.cancel(Some(&message["params"]["id"].to_string())),
+                    Some("$/cancelRequest") => {
+                        let id = message["params"]["id"].to_string();
+                        inflight.cancel(Some(&id));
+                    }
                     Some(_) => {
-                        let waiting = message["method"] == "terminal.wait"
-                            || (message["method"] == "terminal.run" && message["params"]["wait"] == true);
-                        let cancelled = sends.track(&message);
-                        let work = from_machine(core.clone(), m.clone(), line.clone(), message);
-                        drop(tokio::spawn(async move {
-                            if waiting {
-                                crate::server::WAIT_CANCELLED.scope(cancelled, work).await
-                            } else {
-                                crate::server::SEND_CANCELLED.scope(cancelled, work).await
-                            }
-                        }));
+                        inflight.spawn(message, |message| from_machine(core.clone(), m.clone(), line.clone(), message));
                     }
                 }
             }
@@ -1026,15 +1019,12 @@ async fn forward_waiting(core: &Core, m: &Machine, method: &str, mut params: Val
     let caller = params["caller"].clone();
     let mut target = params["terminal"].as_str().map(String::from);
     loop {
-        if let Some(err) = crate::server::cancelled_now() {
-            return Err(err);
-        }
         if tokio::time::Instant::now() >= deadline {
             return Err(first);
         }
         tokio::select! {
             biased;
-            err = crate::server::any_cancelled() => return Err(err),
+            () = crate::server::request_cancelled() => return Err(crate::server::cancelled()),
             () = dialed(core, &m.id) => {}
         }
         if line(core, m).await.is_err() {
