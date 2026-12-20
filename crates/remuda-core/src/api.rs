@@ -512,7 +512,11 @@ async fn terminal_attach(core: Ctx<'_>, p: AttachParams) -> Result<AttachResult,
         display: p.display,
         resumed: p.resumed,
     };
-    let channel = core.attach(conn, id, req)?;
+    let (channel, pending) = core.attach(conn, id, req)?;
+    if let Some(pending) = pending {
+        let paint = tokio::task::spawn_blocking(move || pending.paint()).await.ok().flatten();
+        core.place_first_paint(conn, id, channel, paint);
+    }
     Ok(AttachResult {
         channel,
         terminal: Public(record(core, id)?),

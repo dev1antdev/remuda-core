@@ -93,6 +93,17 @@ fn parses_reads_and_round_trips_a_snapshot() {
 }
 
 #[test]
+fn a_restored_terminal_keeps_its_unfinished_sequence_only_when_asked() {
+    let mut t = Terminal::new(20, 3, 1 << 20);
+    t.write(b"hi\x1b[3");
+    let snap = t.snapshot().unwrap();
+    assert_eq!(t.continuation(), Some(b"\x1b[3".to_vec()));
+    let kept = Terminal::restore_retaining_continuation(&snap, usize::MAX).unwrap();
+    assert_eq!(kept.continuation(), Some(b"\x1b[3".to_vec()));
+    assert_eq!(Terminal::restore(&snap, usize::MAX).unwrap().continuation(), None);
+}
+
+#[test]
 fn a_painted_terminal_looks_the_same_on_a_fresh_one() {
     let mut t = Terminal::new(30, 4, 1 << 20);
     for i in 0..8 {

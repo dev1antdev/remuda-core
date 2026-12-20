@@ -90,7 +90,7 @@ async fn image_streams_share_one_timer_task_and_keep_the_latest_deadline() {
         id
     };
     let viewer = Arc::new(crate::wire::Conn::default());
-    let channel = core
+    let (channel, _) = core
         .attach(
             &viewer,
             id,
@@ -212,7 +212,7 @@ async fn handover_carries_held_replies_and_answers_including_final_holder_output
         id
     };
     let viewer = Arc::new(crate::wire::Conn::default());
-    let channel = core
+    let (channel, _) = core
         .attach(
             &viewer,
             id,
@@ -306,7 +306,7 @@ async fn keys_pressed_during_a_paste_follow_its_submit() {
         id
     };
     let person = Arc::new(crate::wire::Conn::default());
-    let channel = core
+    let (channel, _) = core
         .attach(
             &person,
             id,
