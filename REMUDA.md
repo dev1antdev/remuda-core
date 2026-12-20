@@ -424,7 +424,12 @@ line here: the upstream commit, what it fixes, the pull request, and where its l
 upstream's. This list is our record of those changes under Apache-2.0 §4(b) too; the merge of the
 tag that carries a commit takes its line off.
 
-None yet.
+- `74d904e` "fix: treat rootless blocked child status records as blocked" (#44): a blocked child
+  status record counts as blocked while the terminal's root record has not reported, so a startup
+  dialog refuses a send, ends waits, notes and news, and shows in `ls`. Its lines as they are but
+  for the rename, except `notes.rs`'s `note` keeps our three parameters and `tests/m7.rs` keeps
+  both tests; ours: `front.rs`'s `paste_if` and the `Submit` arm of `input.rs`'s `type_in` check
+  `status::active`, a clause in `src/SKILL.md`, and the end-to-end test in `tests/remuda.rs`.
 
 ### Upstream after v0.1.23: the herdr network
 
