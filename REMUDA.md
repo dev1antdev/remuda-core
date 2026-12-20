@@ -308,6 +308,15 @@ AGENTS.md and CONTRIBUTING.md hold here too. Where this file says otherwise, thi
   `--fresh` sentences, `docs/machines.md`'s add-machine note, and `skills/remuda-core/SKILL.md`,
   which no longer offers Herdr's window or mods; `tests/windows.rs` checks the new Windows hint.
   The line on macOS privacy keeps naming Herdr.app, the app whose grants do not transfer.
+- Upstream's `8789776` ("fix(windows): report win32 input mode so codex preserves pasted messages",
+  after v0.1.23), taken before its tag: on Windows a program's `CSI ? 9001 $ p` is answered set or
+  reset (`;1$y`, `;2$y`) by the mode its output last asked for, in output order, where libghostty
+  answers not recognized and Codex then lost pasted messages. Upstream's lines as they are in
+  `ghostty-vt/src/lib.rs` (`replace_response`), `platform/mod.rs` (`CONPTY`), `relay.rs`
+  (`win32_input` a `bool`, `feed_pty`, its two tests), `runtime.rs` (upstream's `runtime/holders.rs`)
+  and `viewers.rs`'s `output`; ours: the `scrolled` count there writes through upstream's `terminal`,
+  and the tests call our two-argument `take_replies`. At the merge of the tag that carries it, take
+  upstream's side of those hunks, keep our `scrolled` line on `terminal`, and drop this entry.
 
 ## Taking upstream's changes
 
