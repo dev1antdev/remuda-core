@@ -178,6 +178,23 @@ struct Stream {
     ending: Option<Vec<u8>>,
     /// This channel is relayed to another core.
     relayed: bool,
+    /// Its first paint is still being worked out off the core's lock: `put_first_paint` places it or drops it.
+    first_paint_held: bool,
+    /// How many of `markers` were already queued when the first paint was held (all at offset 0, ahead of it).
+    first_paint_markers: usize,
+}
+
+/// What `Outbox::put_first_paint` did with a stream held for an attach's first paint.
+#[derive(Debug, PartialEq)]
+pub enum FirstPaint {
+    /// The paint now sits ahead of the live bytes the stream queued meanwhile (after any offset-0 grid note).
+    Placed,
+    /// The stream is gone, or no longer held: a resize or an overflow dropped the hold, as it would have
+    /// dropped a paint queued at attach. Nothing changed.
+    Superseded,
+    /// The stream was still held but could not take the paint (none, or past `MAX_PENDING` with the bytes
+    /// waiting): its backlog was dropped as an overflow drops it, for the caller to repaint the screen.
+    Cleared,
 }
 
 /// What one connection still has to send. Control frames always go first;
@@ -217,8 +234,58 @@ impl Outbox {
                 credit: WINDOW,
                 ending: None,
                 relayed: false,
+                first_paint_held: false,
+                first_paint_markers: 0,
             },
         );
+    }
+
+    /// Holds an attach stream's place for a first paint still being worked out off the core's lock: live bytes
+    /// queue behind it until `put_first_paint` places it there, or drops the hold where they would drop it.
+    pub fn hold_first_paint(&mut self, channel: u32) {
+        if let Some(s) = self.streams.get_mut(&channel) {
+            s.first_paint_held = true;
+            s.first_paint_markers = s.markers.len();
+        }
+    }
+
+    /// Places a held stream's first paint ahead of the live bytes queued since `hold_first_paint`. A stream no
+    /// longer held is left as it is (`Superseded`); a paint with the waiting bytes past `MAX_PENDING`, or none
+    /// at all (`None`), drops the backlog as an overflow does (`Cleared`).
+    ///
+    /// A held stream is never relayed and has no `now`: only an attach's own channel is held, and no relayed
+    /// channel is (`size_marker` sets `now` for a relayed `RESIZE`, `repaint` clears the hold). Markers queued
+    /// before the hold stay ahead of the paint; those added since sat at the live bytes' offsets and move by the
+    /// paint's length, as they would have if the paint had been queued at attach.
+    pub fn put_first_paint(&mut self, channel: u32, paint: Option<&[u8]>) -> FirstPaint {
+        let Some(s) = self.streams.get_mut(&channel) else { return FirstPaint::Superseded };
+        if !s.first_paint_held {
+            return FirstPaint::Superseded;
+        }
+        debug_assert!(!s.relayed && s.now.is_none());
+        s.first_paint_held = false;
+        let Some(paint) = paint.filter(|paint| s.pending.len() + paint.len() <= MAX_PENDING) else {
+            Self::drop_backlog(s);
+            return FirstPaint::Cleared;
+        };
+        for (at, _, _) in s.markers.iter_mut().skip(s.first_paint_markers) {
+            *at += paint.len();
+        }
+        let mut queued = VecDeque::with_capacity(paint.len() + s.pending.len());
+        queued.extend(paint);
+        queued.append(&mut s.pending);
+        s.pending = queued;
+        FirstPaint::Placed
+    }
+
+    /// An overflow: the backlog goes, keeping only the latest grid note at offset 0.
+    fn drop_backlog(s: &mut Stream) {
+        s.pending.clear();
+        let latest = s.markers.pop_back();
+        s.markers.clear();
+        if let Some((_, kind, size)) = latest {
+            s.markers.push_back((0, kind, size));
+        }
     }
 
     pub fn set_relayed(&mut self, channel: u32, relayed: bool) {
@@ -254,6 +321,7 @@ impl Outbox {
             s.pending.clear();
             s.markers.clear();
             s.now = None;
+            s.first_paint_held = false;
             s.markers.push_back((0, kind, size.to_vec()));
         }
     }
@@ -294,12 +362,8 @@ impl Outbox {
     pub fn data(&mut self, channel: u32, bytes: &[u8]) -> bool {
         let Some(s) = self.streams.get_mut(&channel) else { return true };
         if s.pending.len() + bytes.len() > MAX_PENDING {
-            s.pending.clear();
-            let latest = s.markers.pop_back();
-            s.markers.clear();
-            if let Some((_, kind, size)) = latest {
-                s.markers.push_back((0, kind, size));
-            }
+            s.first_paint_held = false;
+            Self::drop_backlog(s);
             return false;
         }
         s.pending.extend(bytes);
@@ -459,6 +523,105 @@ mod tests {
         assert_eq!(&out.next_frame().unwrap()[HEADER..], b"attach reply");
         assert_eq!(out.next_frame().unwrap()[4], RESIZE);
         assert_eq!(out.next_frame().unwrap()[4], DATA);
+    }
+
+    #[test]
+    fn a_held_first_paint_goes_ahead_of_the_live_bytes_queued_since() {
+        let mut out = Outbox::default();
+        out.open_paused(1);
+        out.repaint(1, RESIZE, &[80, 0, 24, 0]);
+        out.hold_first_paint(1);
+        assert!(out.data(1, b"LIVE"));
+        assert_eq!(out.put_first_paint(1, Some(b"PAINT")), FirstPaint::Placed);
+        out.finish(1, b"{}");
+        out.control(encode(0, DATA, b"reply"));
+        out.resume(1);
+        assert_eq!(&out.next_frame().unwrap()[HEADER..], b"reply");
+        let size = out.next_frame().unwrap();
+        assert_eq!((size[4], &size[HEADER..]), (RESIZE, &[80u8, 0, 24, 0][..]));
+        let data = out.next_frame().unwrap();
+        assert_eq!((data[4], &data[HEADER..]), (DATA, &b"PAINTLIVE"[..]));
+        let close = out.next_frame().unwrap();
+        assert_eq!((close[4], &close[HEADER..]), (CLOSE, &b"{}"[..]));
+        assert!(out.next_frame().is_none());
+    }
+
+    #[test]
+    fn a_held_first_paint_is_dropped_where_a_queued_paint_would_be() {
+        let mut out = Outbox::default();
+        // A resize drops the hold: the paint is superseded and the new grid's bytes follow it.
+        out.open_paused(1);
+        out.hold_first_paint(1);
+        assert!(out.data(1, b"BEFORE"));
+        out.repaint(1, RESIZE, &[90, 0, 30, 0]);
+        assert_eq!(out.put_first_paint(1, Some(b"PAINT")), FirstPaint::Superseded);
+        assert!(out.data(1, b"AFTER"));
+        out.resume(1);
+        let size = out.next_frame().unwrap();
+        assert_eq!((size[4], &size[HEADER..]), (RESIZE, &[90u8, 0, 30, 0][..]));
+        assert_eq!(&out.next_frame().unwrap()[HEADER..], b"AFTER");
+        assert!(out.next_frame().is_none());
+
+        // An overflow of the live bytes alone drops the hold too: no paint could have stayed queued.
+        let mut out = Outbox::default();
+        out.open_paused(2);
+        out.hold_first_paint(2);
+        assert!(!out.data(2, &vec![b'x'; MAX_PENDING + 1]));
+        assert_eq!(out.put_first_paint(2, Some(b"PAINT")), FirstPaint::Superseded);
+        out.resume(2);
+        assert!(out.next_frame().is_none());
+
+        // A paint that with the waiting bytes would overflow clears the backlog and keeps the latest grid note.
+        let mut out = Outbox::default();
+        out.open_paused(3);
+        out.repaint(3, RESIZE, &[80, 0, 24, 0]);
+        out.hold_first_paint(3);
+        assert!(out.data(3, &vec![b'x'; MAX_PENDING - 10]));
+        assert_eq!(out.put_first_paint(3, Some(&vec![b'p'; 11][..])), FirstPaint::Cleared);
+        assert_eq!(out.queued(3), 0);
+        assert!(out.data(3, b"REPAINT"));
+        out.resume(3);
+        let size = out.next_frame().unwrap();
+        assert_eq!((size[4], &size[HEADER..]), (RESIZE, &[80u8, 0, 24, 0][..]));
+        assert_eq!(&out.next_frame().unwrap()[HEADER..], b"REPAINT");
+        assert!(out.next_frame().is_none());
+
+        // No paint at all clears the backlog the same way; a closed stream is superseded.
+        let mut out = Outbox::default();
+        out.open_paused(4);
+        out.hold_first_paint(4);
+        assert!(out.data(4, b"LIVE"));
+        assert_eq!(out.put_first_paint(4, None), FirstPaint::Cleared);
+        assert_eq!(out.queued(4), 0);
+        out.open_paused(5);
+        out.hold_first_paint(5);
+        out.close(5, b"");
+        assert_eq!(out.put_first_paint(5, Some(b"PAINT")), FirstPaint::Superseded);
+    }
+
+    #[test]
+    fn a_size_marker_queued_while_the_first_paint_was_held_moves_past_the_paint_like_queued_bytes() {
+        let mut out = Outbox::default();
+        out.open_paused(1);
+        out.size_marker(1, SIZE_CONTROL, &[80, 0, 24, 0, 0]);
+        out.hold_first_paint(1);
+        assert!(out.data(1, b"LIVE"));
+        // Another viewer's resize while the paint is worked out: behind the live bytes queued so far.
+        out.size_marker(1, SIZE_CONTROL, &[90, 0, 24, 0, 0]);
+        assert_eq!(out.put_first_paint(1, Some(b"PAINT")), FirstPaint::Placed);
+        out.resume(1);
+        let mut frames = Vec::new();
+        while let Some(frame) = out.next_frame() {
+            frames.push((frame[4], frame[HEADER..].to_vec()));
+        }
+        assert_eq!(
+            frames,
+            [
+                (SIZE_CONTROL, vec![80, 0, 24, 0, 0]),
+                (DATA, b"PAINTLIVE".to_vec()),
+                (SIZE_CONTROL, vec![90, 0, 24, 0, 0]),
+            ]
+        );
     }
 
     #[test]

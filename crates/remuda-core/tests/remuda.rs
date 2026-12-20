@@ -857,6 +857,68 @@ fn a_first_paint_while_a_full_screen_program_runs_replays_the_primary_history() 
     assert!(raw.contains("log-0"), "the primary screen's history was not replayed above the full-screen one");
 }
 
+/// A first paint past the stream's queue takes many paints of up to 2000 rows. The core runs its tasks on one
+/// thread, so working it out there stalls every other terminal, its input and output too: another terminal's key
+/// echo must keep answering while such an attach paints.
+#[test]
+fn a_first_paint_past_the_queue_leaves_the_other_terminals_answering() {
+    let s = session("0");
+    std::fs::create_dir_all(s.root.join("config/remuda-core")).unwrap();
+    std::fs::write(s.root.join("config/remuda-core/config.toml"), "headless = \"200x50\"\nhistory_mb = 64\n").unwrap();
+    // 2100 rows of 200 cells, every cell its own truecolour foreground and background: past wire::MAX_PENDING
+    // whole by a wide margin.
+    let cells =
+        "$(printf '\\033[38;2;255;0;0m\\033[48;2;0;0;255mX\\033[38;2;0;255;0m\\033[48;2;255;0;0mY%.0s' $(seq 1 98))";
+    let script = format!(
+        "row={cells}; i=0; while [ $i -lt 2100 ]; do printf '%04d%s\\n' \"$i\" \"$row\"; i=$((i+1)); done; printf 'READY\\n'; sleep 100"
+    );
+    let deep = run(&s, &["sh", "-c", &script]);
+    wait_until_for("the whole history printed", Duration::from_secs(60), || {
+        s.json(&["read", &deep])["text"].as_str().unwrap_or_default().contains("READY")
+    });
+    let other = run(&s, &["sh", "-c", BYTES]);
+    let mut echo = Viewer::attach(&s, &other, 80, 24, json!({}));
+    echo.typed(b"w");
+    echo.shows("77");
+    // The attach runs on its own thread; meanwhile every round trip of a typed byte through the other terminal
+    // is timed, each round with a byte whose echo is new on the screen.
+    let attaching = Arc::new(AtomicBool::new(true));
+    let (attached, worst, rounds) = std::thread::scope(|scope| {
+        let flag = Arc::clone(&attaching);
+        let (about_to_attach, ready) = std::sync::mpsc::channel();
+        let handle = scope.spawn(move || {
+            flag.store(true, Ordering::SeqCst);
+            about_to_attach.send(()).unwrap();
+            let began = Instant::now();
+            let mut v = Viewer::attach(&s, &deep, 200, 50, json!({"history": 2000}));
+            let took = began.elapsed();
+            flag.store(false, Ordering::SeqCst);
+            v.shows("READY");
+            v.drain(Duration::from_millis(300));
+            assert!(v.received <= wire::MAX_PENDING, "the paint went past the queue: {} bytes", v.received);
+            (took, v.received)
+        });
+        ready.recv().unwrap();
+        let (mut worst, mut rounds) = (Duration::ZERO, 0usize);
+        while attaching.load(Ordering::SeqCst) {
+            let byte = b'!' + (rounds % 94) as u8;
+            let want = format!("{byte:02x}");
+            let already = echo.text().matches(&format!(" {want}")).count();
+            let began = Instant::now();
+            echo.typed(&[byte]);
+            echo.until(&want, |v| v.text().matches(&format!(" {want}")).count() > already);
+            worst = worst.max(began.elapsed());
+            rounds += 1;
+        }
+        (handle.join().unwrap(), worst, rounds)
+    });
+    let (took, received) = attached;
+    eprintln!(
+        "first paint of {received} bytes took {took:?}; the other terminal's worst echo {worst:?} over {rounds} round trips"
+    );
+    assert!(worst * 3 < took, "another terminal's key echo waited {worst:?} while a first paint took {took:?}");
+}
+
 /// Codex CLI forwards its copies through OSC 52 when upstream's terminal id is set (openai/codex
 /// #65898), which is what makes a copy in a Codex pane on another machine reach the browser.
 #[test]

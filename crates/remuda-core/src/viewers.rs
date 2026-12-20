@@ -106,8 +106,15 @@ pub struct AttachRequest {
 }
 
 impl Core {
-    /// Adds a viewer: queues the first paint, then every live byte follows in order.
-    pub fn attach(&self, conn: &Arc<Conn>, id: u32, req: AttachRequest) -> Result<u32, RpcError> {
+    /// Adds a viewer: queues the first paint, then every live byte follows in order. A first paint with history
+    /// to work out may be returned to be painted off the lock and placed by `crate::paint::place_first_paint`;
+    /// the channel holds its place meanwhile.
+    pub(crate) fn attach(
+        &self,
+        conn: &Arc<Conn>,
+        id: u32,
+        req: AttachRequest,
+    ) -> Result<(u32, Option<crate::paint::Pending>), RpcError> {
         let mut st = self.lock();
         if let Some(t) = st.reg.terminals.get(&id) {
             t.check_program()?;
@@ -150,7 +157,10 @@ impl Core {
         let grid = (t.cols, t.rows);
         let (cols, rows) = grid;
         let wrap = st.viewers[&id].last().is_some_and(|v| v.knows_the_grid(grid));
-        let paint = first_paint(&st, id, req.history, req.size_control, wrap);
+        let (paint, pending) = match crate::paint::begin(self, &st, id, req.history, req.size_control, wrap) {
+            crate::paint::First::Painted(paint) => (Some(paint), None),
+            crate::paint::First::Pending(pending) => (None, Some(pending)),
+        };
         let v = st.viewers.get_mut(&id).unwrap().last_mut().unwrap();
         v.repaint_pending = false;
         conn.with(|out| {
@@ -161,9 +171,14 @@ impl Core {
                 let size = [cols.to_le_bytes(), rows.to_le_bytes()].concat();
                 out.repaint(channel, wire::RESIZE, &size);
             }
-            out.data(channel, &paint);
+            match &paint {
+                Some(paint) => {
+                    out.data(channel, paint);
+                }
+                None => out.hold_first_paint(channel),
+            }
         });
-        Ok(channel)
+        Ok((channel, pending))
     }
 
     /// A single runtime task owns image deadlines, including output from holder threads.
@@ -654,21 +669,7 @@ pub(crate) fn recovery_paints<'a>(st: &State, id: u32, viewers: impl Iterator<It
 pub(crate) fn first_paint(st: &State, id: u32, history: usize, size_control: bool, wrap: bool) -> Vec<u8> {
     #[cfg(test)]
     tests::PAINTS.with(|n| n.set(n.get() + 1));
-    let screen = &st.screens[&id];
-    // A full-screen program's paint replays its hidden primary screen; restoring that copy once keeps every
-    // candidate below from restoring it again.
-    let primary = (history > 0).then(|| screen.primary_screen()).flatten();
-    // Past the rows the painter replays, the count wraps as u32 and the cut below stops being monotone;
-    // asking for more than there are is the same as asking for all of them.
-    let kept = primary.as_ref().map_or_else(|| screen.kept_history_rows(), |primary| primary.kept_history_rows());
-    let history = history.min(kept as usize);
-    crate::paint::within(history, |rows| {
-        let mut paint = paint_state(st, id, screen.paint_with(rows, primary.as_ref(), wrap, size_control));
-        if let Some(continuation) = screen.continuation() {
-            paint.extend(continuation);
-        }
-        paint
-    })
+    crate::paint::fitting(&st.screens[&id], history, size_control, wrap, |screen| paint_state(st, id, screen))
 }
 
 /// Whether every viewer of the terminal that shares one paint is at the grid, so the rows may be joined.
@@ -678,15 +679,27 @@ pub(crate) fn wraps_join(st: &State, id: u32) -> bool {
     st.viewers.get(&id).is_none_or(|viewers| viewers.iter().all(|v| v.knows_the_grid(grid)))
 }
 
-fn paint_state(st: &State, id: u32, screen: Vec<u8>) -> Vec<u8> {
-    // A backlog may have ended in any parser state, not at an escape boundary.
+pub(crate) fn paint_state(st: &State, id: u32, screen: Vec<u8>) -> Vec<u8> {
+    with_state(screen, &state_tail(st, id))
+}
+
+/// A paint's screen bytes between the leading CAN (a backlog may have ended in any parser state, not at an escape
+/// boundary) and the state that follows the screen.
+pub(crate) fn with_state(screen: Vec<u8>, tail: &[u8]) -> Vec<u8> {
     let mut paint = vec![0x18];
     paint.extend(screen);
+    paint.extend(tail);
+    paint
+}
+
+/// The latest 7501 report of every record and whether the program wants win32 key events: what every paint
+/// puts after its screen.
+pub(crate) fn state_tail(st: &State, id: u32) -> Vec<u8> {
     let t = &st.reg.terminals[&id];
-    paint.extend(if t.win32_input { b"\x1b[?9001h" } else { b"\x1b[?9001l" });
+    let mut tail: Vec<u8> = if t.win32_input { b"\x1b[?9001h".to_vec() } else { b"\x1b[?9001l".to_vec() };
     let root = t.status.iter().map(|s| ("", s));
     for (rid, status) in root.chain(t.records.iter().map(|(k, s)| (k.as_str(), s))) {
-        paint.extend(status.encode(rid).as_bytes());
+        tail.extend(status.encode(rid).as_bytes());
     }
-    paint
+    tail
 }

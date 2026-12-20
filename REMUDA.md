@@ -281,14 +281,35 @@ AGENTS.md and CONTRIBUTING.md hold here too. Where this file says otherwise, thi
   restored once, which a full-screen program hides, so a client's number can neither wrap the painter's
   `u32` nor make the cut search rows that are not there) — a paint past the queue
   was dropped whole and the attach never checked, so a densely coloured history left a viewer blank.
-  A screen that alone passes the queue still cannot be sent: there is no history left to cut. Ours:
-  `paint.rs` with `viewers.rs`'s `first_paint`, and `paint_with` in `ghostty-vt/src/lib.rs` (the
-  prepared primary above goes in, so a candidate restores nothing; upstream's `reflow` flag sits
-  beside our `wrap`); in upstream's files `paint` delegating to `paint_with_reflow` and
-  `mod paint;` in `lib.rs`; the `history` param, the generated schema and
-  `docs/commands.md`, one
-  paragraph in `schema/README.md`; the test is ours, in `tests/remuda.rs`. A core older than this on
-  an added machine still drops the paint whole, so a blank viewer there means an update.
+  A screen that alone passes the queue still cannot be sent: there is no history left to cut. A first
+  paint with history is worked out off the core's lock: under the lock `Core::attach` takes the
+  screen's snapshot (`Core::screen_bytes`) and the state after the screen (`state_tail`), opens the
+  channel on pause holding its place for the paint (`wire.rs`'s `hold_first_paint`), then
+  `terminal_attach` restores the copy with continuation tracking kept
+  (`restore_retaining_continuation` in `ghostty-vt/src/lib.rs`, which sets libghostty's decoder
+  options to retain it, so the copy's paint ends with the unfinished sequence as the live screen's
+  would) and runs `paint::fitting` on a blocking thread. The finished paint goes ahead of the live
+  bytes the channel queued meanwhile (`put_first_paint`; a size marker queued since moves past it as
+  queued bytes would), or is dropped exactly where a paint queued at attach would have been: a
+  `repaint` (a notified resize) or a queue overflow clears the hold, and a paint that with the
+  waiting bytes is past `MAX_PENDING`, or none at all (a snapshot that does not restore, a failed
+  task: one stderr line names the terminal), drops the backlog as an overflow does and gets a
+  repaint of the screen as it stands (history 0, its viewer's own size-control slot, its
+  `recover_paint` markup). A paint with no history is still made under the lock, with no snapshot.
+  Ours: `paint.rs` (`fitting`, `First`, `Pending`, `begin`, `place_first_paint`, their tests) with
+  `viewers.rs`'s `first_paint`, and `paint_with` in `ghostty-vt/src/lib.rs` (the prepared primary
+  above goes in, so a candidate restores nothing; upstream's `reflow` flag sits beside our `wrap`,
+  `fitting` carrying the viewer's `size_control`); in upstream's files `paint` delegating to
+  `paint_with_reflow` and `mod paint;` in `lib.rs`; `viewers.rs`'s `Core::attach` (painted or held
+  with `paint::begin`, returning the pending paint, `pub(crate)`), `paint_state` split with
+  `state_tail` and `with_state`; `wire.rs`'s held-stream fields, the hold methods and a line each
+  in `repaint` and `data`; `api.rs`'s `terminal_attach` waiting for the paint off the lock and
+  placing it; the attach call sites in `runtime/tests.rs` and `viewers/tests.rs`; the `history`
+  param, the generated schema and `docs/commands.md`, one paragraph in `schema/README.md`; the
+  ghostty-vt decoder option declarations and `restore_retaining_continuation` in `lib.rs` with its
+  test in `tests.rs`; the tests are ours, in `paint.rs`, `wire.rs` and `tests/remuda.rs` (another
+  terminal's key echo during a dense first paint). A core older than this on an added machine still
+  drops the paint whole, so a blank viewer there means an update.
 - The paint keeps the rows a program soft-wrapped: `paint_with` joins them (`unwrap`, the row's width written
   out) so a client's own find crosses a word broken at the wrap — in the history, on the screen and in
   `replay` — and leaves them as rows where the grid forbids it: a row whose wrap flag and the row below it

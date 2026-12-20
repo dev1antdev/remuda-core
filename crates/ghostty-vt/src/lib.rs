@@ -51,6 +51,8 @@ mod ffi {
     pub const OPT_SCROLLBACK_MAX_BYTES: i32 = 27;
     pub const OPT_CONTINUATION_MAX_BYTES: i32 = 31;
     pub const OPT_MODE_DEFAULT: i32 = 33;
+    pub const SNAPSHOT_OPT_MAX_CONTINUATION_BYTES: i32 = 0;
+    pub const SNAPSHOT_OPT_RETAIN_CONTINUATION: i32 = 1;
     pub const DATA_COLS: i32 = 1;
     pub const DATA_ROWS: i32 = 2;
     pub const DATA_ACTIVE_SCREEN: i32 = 6;
@@ -236,6 +238,7 @@ mod ffi {
             ptr: *const u8,
             len: usize,
         ) -> i32;
+        pub fn ghostty_snapshot_decoder_set(d: Decoder, option: i32, value: *const c_void) -> i32;
         pub fn ghostty_snapshot_decoder_decode(d: Decoder, out: *mut Terminal) -> i32;
         pub fn ghostty_snapshot_decoder_free(d: Decoder);
         pub fn ghostty_key_encoder_new(alloc: *const c_void, out: *mut KeyEncoder) -> i32;
@@ -889,6 +892,40 @@ impl Terminal {
         let mut d = ptr::null_mut();
         let rc = unsafe { ffi::ghostty_snapshot_decoder_new_buf(ptr::null(), &mut d, bytes.as_ptr(), bytes.len()) };
         if rc != ffi::SUCCESS {
+            return None;
+        }
+        let mut raw = ptr::null_mut();
+        let rc = unsafe { ffi::ghostty_snapshot_decoder_decode(d, &mut raw) };
+        unsafe { ffi::ghostty_snapshot_decoder_free(d) };
+        if rc != ffi::SUCCESS || raw.is_null() {
+            return None;
+        }
+        Some(Terminal::wrap(raw, scrollback_bytes))
+    }
+
+    /// Restores a snapshot leaving the copy able to report the unfinished input sequence it was taken in
+    /// (`continuation`, as the live terminal does), up to the tracking limit of a live terminal: a paint from
+    /// the copy appends that sequence. `restore` leaves continuation tracking off on its copy; `None` if the
+    /// snapshot does not decode.
+    pub fn restore_retaining_continuation(bytes: &[u8], scrollback_bytes: usize) -> Option<Terminal> {
+        let mut d = ptr::null_mut();
+        let rc = unsafe { ffi::ghostty_snapshot_decoder_new_buf(ptr::null(), &mut d, bytes.as_ptr(), bytes.len()) };
+        if rc != ffi::SUCCESS {
+            return None;
+        }
+        let limit: usize = CONTINUATION_MAX_BYTES;
+        let retain: bool = true;
+        let configured = unsafe {
+            ffi::ghostty_snapshot_decoder_set(d, ffi::SNAPSHOT_OPT_MAX_CONTINUATION_BYTES, (&raw const limit).cast())
+                == ffi::SUCCESS
+                && ffi::ghostty_snapshot_decoder_set(
+                    d,
+                    ffi::SNAPSHOT_OPT_RETAIN_CONTINUATION,
+                    (&raw const retain).cast(),
+                ) == ffi::SUCCESS
+        };
+        if !configured {
+            unsafe { ffi::ghostty_snapshot_decoder_free(d) };
             return None;
         }
         let mut raw = ptr::null_mut();
