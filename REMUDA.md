@@ -2,7 +2,7 @@
 
 This repository is [remuda](https://github.com/dev1antdev/remuda)'s own clone of
 [herdr-core](https://github.com/herdrdev/herdr-core) (Apache-2.0), taken at its tag v0.1.21 and
-following its releases since (v0.1.22 so far): the
+following its releases since (v0.1.22 and v0.1.23 so far): the
 terminal runtime remuda runs on the machines it manages. It is not part of Herdr, and Herdr does not
 maintain it. Its owner, dev1antdev, does: where AGENTS.md says to ask the maintainer, ask the owner.
 
@@ -51,7 +51,8 @@ AGENTS.md and CONTRIBUTING.md hold here too. Where this file says otherwise, thi
 - New behaviour goes into new methods in new files. Do not rewrite holder, restart or platform code,
   or the body of an existing method; when one has to change, change the fewest lines.
 - Every upstream file we change is listed below with what changed: our record of the changes
-  Apache-2.0 §4(b) asks us to state.
+  Apache-2.0 §4(b) asks us to state. A fix of upstream's ported before its tag is listed under
+  "Ported ahead of a tag" instead (in "Taking upstream's changes").
 
 ### Upstream files we changed
 
@@ -339,7 +340,9 @@ path (git did not see the rename) is upstream's copy over ours:
 `git checkout --theirs -- <old path> && git add -- <old path> && git mv -f <old path> <new path>`.
 A "file location" conflict needs only `git add` of the file where git put it. In a file with
 changes of ours beyond the rename, keep upstream's change and apply ours on top of it, never taking
-our side of a whole hunk or file (`-X ours`, `checkout --ours`), then `git add` it.
+our side of a whole hunk or file (`-X ours`, `checkout --ours`), then `git add` it. A hunk of a
+commit listed under "Ported ahead of a tag" is upstream's already: take upstream's side of it,
+wherever upstream put it.
 
 When `git ls-files -u` prints nothing, put our version line back (the one exception to the rule
 above: our `version` in `crates/remuda-core/Cargo.toml` and our `schema/released.openrpc.json`, both
@@ -355,7 +358,9 @@ v=$(git show HEAD:crates/remuda-core/Cargo.toml | sed -n 's/^version = "\(.*\)"/
 
 The script stops, naming them, when a file still has a copy at both its old and its new place, and
 regenerates `Cargo.lock`; the next `scripts/release` takes the next minor. Update the list above if
-the files we change moved, and bring any change upstream made to the build job of
+the files we change moved, take off "Ported ahead of a tag" each line whose commit the tag carries
+(`git merge-base --is-ancestor <commit> vX.Y.Z` succeeds), and bring any change upstream made to the
+build job of
 `.github/workflows/release.yml` into ours, `remuda-release.yml`. This must print nothing:
 `git grep -n releases.herdr.dev -- ':!.github/workflows/release.yml' ':!CHANGELOG.md' ':!REMUDA.md'
 ':!crates/remuda-core/tests/distribution.rs'`. Run `just check` and `just docs-check`, open a pull
@@ -368,3 +373,35 @@ gh pr merge <n> --repo dev1antdev/remuda-core --merge --subject "chore: merge up
 
 CI green, then our release. Origin already holds upstream's tags up to v0.1.21 from the clone; push
 no more of them (never `git push --tags`): branches and our `remuda-v*` tags only.
+
+### Ported ahead of a tag
+
+A fix remuda needs before upstream tags it is ported by hand, one pull request a fix, keeping
+upstream's lines as they are but for the rename, so the tag's merge resolves it to upstream's side.
+A hunk upstream put in a file we do not have yet goes into the file it came from (one of
+`runtime/holders.rs` into `runtime.rs`, which upstream split after v0.1.23). The pull request adds a
+line here: the upstream commit, what it fixes, the pull request, and where its lines differ from
+upstream's. This list is our record of those changes under Apache-2.0 §4(b) too; the merge of the
+tag that carries a commit takes its line off.
+
+None yet.
+
+### Upstream after v0.1.23: the herdr network
+
+Decided 2026-12-20: v0.1.23 stays the last upstream tag merged until v0.1.24 is tagged. Until then
+upstream's `master` is not merged, and the fixes remuda needs are ported as above.
+
+From "herdr home" (`0b968a2`) on, upstream's `master` carries the herdr network in the core itself:
+iroh, hyper, rustls with aws-lc-rs, hosted relays (`cloud.herdr.dev`, `relay-eu1.herdr.dev`,
+`relay-us1.herdr.dev`), invites and port forwarding, behind no cargo feature. Its `Cargo.lock` grows
+from 60 packages at v0.1.23 to 436 and its `THIRD-PARTY-NOTICES` from about 19,600 lines to 82,300,
+and it splits `runtime.rs` (`runtime/holders.rs`), so of the 14 upstream fixes after v0.1.23 only
+`3ecbc6a`, a macOS test's, cherry-picks onto our tree. The network starts nothing until a machine
+joins one (`network::reload` returns without a stored network), and upstream's CI already builds
+aws-lc-sys for musl and for the Windows clippy check (`scripts/zig-cc-cross.sh`,
+`AWS_LC_SYS_PREBUILT_NASM`).
+
+When v0.1.24 is tagged, look first whether upstream put the network behind a cargo feature. If it
+did, merge the tag whole and build ours with the feature off. If it did not, the owner chooses before
+the merge, and writes the choice here: merge it whole, the network shipped and dormant; or merge it
+with the network taken out, a divergence every later merge pays for.
