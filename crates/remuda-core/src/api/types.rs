@@ -240,7 +240,7 @@ pub struct RunParams {
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub literal: bool,
     /// Initial size before the program starts. Omitted: the configured
-    /// headless size (default 200 columns by 120 rows). Later viewers resize normally.
+    /// headless size (default 200 columns by 120 rows). Viewer claims set later sizes.
     #[arg(skip)]
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub size: Option<InitialSize>,
@@ -424,11 +424,15 @@ pub struct AttachParams {
     #[arg(skip)]
     #[serde(default)]
     pub resize_notifications: bool,
-    /// Types, but never sets the terminal's size: its RESIZE only records its own.
+    /// Types, but never claims control of the terminal's grid: its RESIZE only records its own.
     /// Takes `resize_notifications` like an observer.
     #[arg(skip)]
     #[serde(default)]
     pub keep_size: bool,
+    /// Understands ordered SIZE_CONTROL before paint and for live updates.
+    #[arg(skip)]
+    #[serde(default)]
+    pub size_control: bool,
     /// Scrollback lines to show first (main screen only; past the stream's queue the core keeps the newest that fit).
     #[arg(long, default_value_t = 0)]
     #[serde(default)]
@@ -442,7 +446,7 @@ pub struct AttachParams {
     #[arg(skip)]
     #[serde(default)]
     pub display: crate::viewers::Display,
-    /// Back after a dropped line: sets the size only once active again.
+    /// Join passively. With no leader, take control only if the grid matches or has never been set.
     #[arg(skip)]
     #[serde(default)]
     pub resumed: bool,
@@ -463,6 +467,8 @@ pub struct AttachResult {
     pub resize_notifications: bool,
     /// The entire attach path accepts AUTOMATIC_INPUT (kind 6). Absent means use DATA.
     pub automatic_input: bool,
+    /// The entire attach path supports ordered SIZE_CONTROL (kind 7).
+    pub size_control: bool,
 }
 
 #[derive(clap::Args, Serialize, Deserialize, JsonSchema, Default)]

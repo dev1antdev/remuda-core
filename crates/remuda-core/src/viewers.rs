@@ -5,7 +5,7 @@ use crate::holder_proto as proto;
 use crate::relay::image_answer_wait;
 use crate::rpc::RpcError;
 use crate::runtime::{Core, State};
-use crate::wire::Conn;
+use crate::wire::{self, Conn};
 use ghostty_vt::Rgb;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -33,30 +33,51 @@ pub struct Viewer {
     pub conn: Arc<Conn>,
     pub channel: u32,
     pub observe: bool,
-    /// Types without ever setting the size (`terminal.attach` `keep_size`).
+    /// Types, but never claims control of the grid (`terminal.attach` `keep_size`).
     keep_size: bool,
     resize_notifications: bool,
+    size_control: bool,
+    leads: bool,
     repaint_pending: bool,
     size: (u16, u16),
-    /// None: not active since it came back after a dropped line.
-    active_at: Option<Instant>,
     display: Display,
     /// An unfinished sequence exceeded continuation tracking; skip its tail.
     pub(crate) recovering: bool,
     answers: crate::relay::Answers,
 }
 
-impl Viewer {
-    /// Whether this viewer's size and colors can be the terminal's.
-    fn sets_size(&self) -> bool {
-        !self.observe && !self.keep_size
-    }
+#[derive(Deserialize)]
+pub(crate) struct Facts {
+    #[serde(flatten)]
+    display: Display,
+    pub size: Option<proto::Size>,
+}
 
+pub(crate) type RecoveryPaints = [Option<Vec<u8>>; 2];
+
+impl Viewer {
     /// Whether this viewer's own width is the grid a paint is drawn at: it is the size the terminal has, or it
     /// is told the grid before each paint. Only then may the paint join the rows a program soft-wrapped, which
     /// takes a viewer of the terminal's own width.
     fn knows_the_grid(&self, grid: (u16, u16)) -> bool {
-        self.resize_notifications || self.size == grid
+        self.size_control || self.resize_notifications || self.size == grid
+    }
+
+    pub(crate) fn paint_slot(&self) -> usize {
+        usize::from(self.size_control)
+    }
+
+    fn size_notice(&self, cols: u16, rows: u16) -> [u8; 5] {
+        let [c0, c1] = cols.to_le_bytes();
+        let [r0, r1] = rows.to_le_bytes();
+        [c0, c1, r0, r1, u8::from(self.leads)]
+    }
+
+    pub(crate) fn recover_paint(&self, out: &mut wire::Outbox, cols: u16, rows: u16, paint: &[u8]) {
+        if self.size_control {
+            out.repaint(self.channel, wire::SIZE_CONTROL, &self.size_notice(cols, rows));
+        }
+        out.data(self.channel, paint);
     }
 }
 
@@ -77,6 +98,7 @@ pub struct AttachRequest {
     pub observe: bool,
     pub keep_size: bool,
     pub resize_notifications: bool,
+    pub size_control: bool,
     pub history: usize,
     pub size: (u16, u16),
     pub display: Display,
@@ -99,33 +121,45 @@ impl Core {
         }
         let channel = conn.new_channel();
         let recovering = st.screens[&id].continuation().is_none();
-        st.viewers.entry(id).or_default().push(Viewer {
+        let claim = !req.observe
+            && !req.keep_size
+            && (!req.resumed
+                || (!st.viewers.get(&id).is_some_and(|vs| vs.iter().any(|v| v.leads))
+                    && ((!st.reg.terminals[&id].sized && req.size.0 > 0 && req.size.1 > 0)
+                        || req.size == st.screens[&id].size())));
+        let viewers = st.viewers.entry(id).or_default();
+        let index = viewers.len();
+        viewers.push(Viewer {
             conn: conn.clone(),
             channel,
             observe: req.observe,
             keep_size: req.keep_size && !req.observe,
-            resize_notifications: (req.observe || req.keep_size) && req.resize_notifications,
+            resize_notifications: (req.observe || req.keep_size) && req.resize_notifications && !req.size_control,
+            size_control: req.size_control,
+            leads: false,
             repaint_pending: false,
             size: req.size,
-            active_at: (!req.resumed).then(Instant::now),
             display: req.display,
             recovering,
             answers: Default::default(),
         });
-        if !req.observe {
-            self.apply_size(&mut st, id);
+        if claim {
+            self.apply_size(&mut st, id, index);
         }
         let t = &st.reg.terminals[&id];
         let grid = (t.cols, t.rows);
+        let (cols, rows) = grid;
         let wrap = st.viewers[&id].last().is_some_and(|v| v.knows_the_grid(grid));
-        let paint = first_paint(&st, id, req.history, wrap);
-        st.viewers.get_mut(&id).unwrap().last_mut().unwrap().repaint_pending = false;
+        let paint = first_paint(&st, id, req.history, req.size_control, wrap);
+        let v = st.viewers.get_mut(&id).unwrap().last_mut().unwrap();
+        v.repaint_pending = false;
         conn.with(|out| {
             out.open_paused(channel);
-            if (req.observe || req.keep_size) && req.resize_notifications {
-                let t = &st.reg.terminals[&id];
-                let size = [t.cols.to_le_bytes(), t.rows.to_le_bytes()].concat();
-                out.resize(channel, &size);
+            if v.size_control {
+                out.size_marker(channel, wire::SIZE_CONTROL, &v.size_notice(cols, rows));
+            } else if v.resize_notifications {
+                let size = [cols.to_le_bytes(), rows.to_le_bytes()].concat();
+                out.repaint(channel, wire::RESIZE, &size);
             }
             out.data(channel, &paint);
         });
@@ -184,9 +218,15 @@ impl Core {
         let Some(screen) = screens.get_mut(&id) else { return };
         let relay = relays.entry(id).or_default();
         relay.win32_input = terminal.as_ref().is_some_and(|t| t.win32_input);
-        let recovering = viewers.get(&id).into_iter().flatten().any(|v| v.recovering);
-        let (out, recovered) =
-            if recovering { relay.feed_to_ground(screen, bytes) } else { (relay.feed(screen, bytes), None) };
+        let mut recovery_formats = [false; 2];
+        for viewer in viewers.get(&id).into_iter().flatten().filter(|v| v.recovering) {
+            recovery_formats[viewer.paint_slot()] = true;
+        }
+        let (out, recovered) = if recovery_formats.contains(&true) {
+            relay.feed_to_ground(screen, bytes, recovery_formats)
+        } else {
+            (relay.feed(screen, bytes), None)
+        };
         if !scrolling && !bytes.is_empty() {
             let rows_after = screen.kept_history_rows();
             // A write scrolls more rows off than the history grew by when it is at
@@ -202,7 +242,8 @@ impl Core {
             watchers.retain(|w| w.send(out.clone()).is_ok());
         }
         relay.expect_answers(viewers.get_mut(&id).into_iter().flatten().filter(|v| !v.observe).map(|v| &mut v.answers));
-        let (replies, wait) = relay.take_replies(screen, answering(viewers.get(&id)));
+        let viewers_here = viewers.get(&id);
+        let (replies, wait) = relay.take_replies(screen, answering(viewers_here), owns_size_reports(viewers_here));
         let replies = ordered_replies(gates.entry(id).or_default(), &replies);
         if let Some(link) = holder {
             link.input(id, &replies);
@@ -219,10 +260,14 @@ impl Core {
             t.win32_input = relay.win32_input;
             self.save(st);
         }
-        let recovered = recovered.map(|(at, paint)| {
-            let mut paint = paint_state(st, id, paint);
-            paint.extend_from_slice(&out[at..]);
-            paint
+        let recovered = recovered.map_or([None, None], |(at, paints)| {
+            paints.map(|paint| {
+                paint.map(|paint| {
+                    let mut paint = paint_state(st, id, paint);
+                    paint.extend_from_slice(&out[at..]);
+                    paint
+                })
+            })
         });
         let mut behind = Vec::new();
         for (index, v) in st.viewers.get_mut(&id).into_iter().flatten().enumerate().filter(|_| !scrolling) {
@@ -230,7 +275,7 @@ impl Core {
                 continue;
             }
             let bytes = if v.recovering {
-                let Some(paint) = &recovered else { continue };
+                let Some(paint) = &recovered[v.paint_slot()] else { continue };
                 v.recovering = false;
                 paint
             } else {
@@ -243,14 +288,15 @@ impl Core {
             });
         }
         if !behind.is_empty() {
-            let paint = first_paint(st, id, 0, wraps_join(st, id));
+            let paints = recovery_paints(st, id, behind.iter().map(|&index| &st.viewers[&id][index]));
             let recovering = st.screens[&id].continuation().is_none();
+            let t = &st.reg.terminals[&id];
             let viewers = st.viewers.get_mut(&id).expect("viewers with queued output");
             for index in behind {
                 let v = &mut viewers[index];
                 v.recovering = recovering;
                 v.conn.with(|ob| {
-                    ob.data(v.channel, &paint);
+                    v.recover_paint(ob, t.cols, t.rows, paints[v.paint_slot()].as_deref().unwrap());
                 });
             }
         }
@@ -312,71 +358,95 @@ impl Core {
         }
     }
 
-    fn viewer<'a>(st: &'a mut State, conn: &Arc<Conn>, channel: u32) -> Option<(u32, &'a mut Viewer)> {
-        st.viewers.iter_mut().find_map(|(id, vs)| {
-            vs.iter_mut().find(|v| Arc::ptr_eq(&v.conn, conn) && v.channel == channel).map(|v| (*id, v))
+    fn viewer<'a>(st: &'a mut State, conn: &Arc<Conn>, channel: u32) -> Option<(u32, usize, &'a mut Viewer)> {
+        st.viewers.iter_mut().find_map(|(&id, vs)| {
+            vs.iter_mut()
+                .enumerate()
+                .find(|(_, v)| Arc::ptr_eq(&v.conn, conn) && v.channel == channel)
+                .map(|(index, v)| (id, index, v))
         })
     }
 
-    /// Typing, resizing or focusing makes a viewer the one whose size and colors count.
+    /// Typing, resizing or focusing makes a viewer the one whose size and colors count; a keep-size viewer
+    /// records what it sends and claims nothing.
     fn touch(&self, st: &mut State, conn: &Arc<Conn>, channel: u32, f: impl FnOnce(&mut Viewer)) -> Option<u32> {
-        let (id, v) = Self::viewer(st, conn, channel)?;
-        f(v);
+        let (id, index, v) = Self::viewer(st, conn, channel)?;
         if v.observe {
             return None;
         }
-        v.active_at = Some(Instant::now());
-        self.apply_size(st, id);
+        let keep_size = v.keep_size;
+        f(v);
+        if !keep_size {
+            self.apply_size(st, id, index);
+        }
         Some(id)
     }
 
     pub fn viewer_input(&self, conn: &Arc<Conn>, channel: u32, bytes: &[u8], automatic: bool) {
         let mut st = self.lock();
-        let id = if automatic {
-            Self::viewer(&mut st, conn, channel).filter(|(_, v)| !v.observe).map(|(id, _)| id)
+        let Some((id, index, viewer)) = Self::viewer(&mut st, conn, channel) else { return };
+        if viewer.observe || bytes.is_empty() {
+            return;
+        }
+        let negotiated = viewer.size_control;
+        let (bytes, answered) = if automatic {
+            let filtered;
+            let bytes = if negotiated || owns_size_reports(st.viewers.get(&id)) {
+                filtered = crate::relay::without_resize_reports(bytes);
+                &filtered[..]
+            } else {
+                bytes
+            };
+            if bytes.is_empty() {
+                return;
+            }
+            st.viewers.get_mut(&id).unwrap()[index].answers.input(bytes, true)
         } else {
-            self.touch(&mut st, conn, channel, |_| {})
+            let keep_size = viewer.keep_size;
+            let input = viewer.answers.input(bytes, false);
+            if !keep_size {
+                self.apply_size(&mut st, id, index);
+            }
+            input
         };
-        if let Some(id) = id {
-            let (bytes, answered) = Self::viewer(&mut st, conn, channel).unwrap().1.answers.input(bytes, automatic);
-            let mut now = Vec::new();
-            let mut from = 0;
-            let viewer = Some((conn, channel));
-            // Insert at the complete answer, before any trailing unfinished APC.
-            // Queue both through the gate so expiry cannot overtake them.
-            for (end, query) in answered {
-                now.extend(st.gates.entry(id).or_default().viewer_from(&bytes[from..end], !automatic, viewer));
-                let waited = st.relays.get_mut(&id).map(|r| r.answered(&[(end, query)])).unwrap_or_default();
-                now.extend(st.gates.entry(id).or_default().viewer(&waited, false));
-                from = end;
-            }
-            now.extend(st.gates.entry(id).or_default().viewer_from(&bytes[from..], !automatic, viewer));
-            if let Some(link) = st.link(id) {
-                link.input(id, &now);
-            }
+        let mut now = Vec::new();
+        let mut from = 0;
+        let viewer = Some((conn, channel));
+        // Insert at the complete answer, before any trailing unfinished APC.
+        // Queue both through the gate so expiry cannot overtake them.
+        for (end, query) in answered {
+            now.extend(st.gates.entry(id).or_default().viewer_from(&bytes[from..end], !automatic, viewer));
+            let waited = st.relays.get_mut(&id).map(|r| r.answered(&[(end, query)])).unwrap_or_default();
+            now.extend(st.gates.entry(id).or_default().viewer(&waited, false));
+            from = end;
+        }
+        now.extend(st.gates.entry(id).or_default().viewer_from(&bytes[from..], !automatic, viewer));
+        if let Some(link) = st.link(id) {
+            link.input(id, &now);
         }
     }
 
     pub fn viewer_resize(&self, conn: &Arc<Conn>, channel: u32, cols: u16, rows: u16) {
-        let mut st = self.lock();
-        self.touch(&mut st, conn, channel, |v| v.size = (cols, rows));
+        if cols > 0 && rows > 0 {
+            self.touch(&mut self.lock(), conn, channel, |v| v.size = (cols, rows));
+        }
     }
 
-    pub fn viewer_facts(&self, conn: &Arc<Conn>, channel: u32, display: Display) {
+    pub(crate) fn viewer_facts(&self, conn: &Arc<Conn>, channel: u32, facts: Facts) {
         let mut st = self.lock();
-        let Some((id, v)) = Self::viewer(&mut st, conn, channel) else { return };
+        let Some((id, index, v)) = Self::viewer(&mut st, conn, channel) else { return };
+        let Facts { display, size } = facts;
         v.display.fg = display.fg.or(v.display.fg.take());
         v.display.bg = display.bg.or(v.display.bg.take());
         v.display.cursor = display.cursor.or(v.display.cursor.take());
         v.display.cell = display.cell.or(v.display.cell);
-        let display = st.viewers[&id]
-            .iter()
-            .filter(|v| v.sets_size())
-            .max_by_key(|v| v.active_at)
-            .filter(|v| Arc::ptr_eq(&v.conn, conn) && v.channel == channel)
-            .map(|v| v.display.clone());
-        if let Some(display) = display {
-            self.apply_display(&mut st, id, Some(&display));
+        if v.size_control
+            && let Some(size) = size.filter(|s| s.cols > 0 && s.rows > 0)
+        {
+            v.size = (size.cols, size.rows);
+        }
+        if v.leads {
+            self.apply_size(&mut st, id, index);
         }
     }
 
@@ -386,7 +456,7 @@ impl Core {
         let id = if focused {
             self.touch(&mut st, conn, channel, |_| {})
         } else {
-            Self::viewer(&mut st, conn, channel).filter(|(_, v)| !v.observe).map(|(id, _)| id)
+            Self::viewer(&mut st, conn, channel).filter(|(_, _, v)| !v.observe).map(|(id, _, _)| id)
         };
         if let Some(id) = id
             && st.screens.get(&id).is_some_and(|s| s.dec_mode(1004))
@@ -405,55 +475,78 @@ impl Core {
         self.unsubscribe(&mut st, conn, channel);
         let mut touched = Vec::new();
         for (id, vs) in st.viewers.iter_mut() {
-            let mut typing_left = false;
+            let mut answering_left = false;
             vs.retain(|v| {
                 let leaves = Arc::ptr_eq(&v.conn, conn) && channel.is_none_or(|c| c == v.channel);
-                typing_left |= leaves && !v.observe;
+                answering_left |= leaves && !v.observe;
                 !leaves
             });
-            if typing_left {
+            if answering_left {
                 touched.push(*id);
             }
         }
         st.viewers.retain(|_, vs| !vs.is_empty());
         for id in touched {
-            self.apply_size(&mut st, id);
+            self.answer_display_change(&mut st, id, false);
         }
     }
 
-    /// The most recently active typing viewer sets size and display facts;
-    /// with none, the terminal runs headless.
-    fn apply_size(&self, st: &mut State, id: u32) {
-        let viewers = st.viewers.get(&id);
-        let leader = viewers.and_then(|vs| vs.iter().filter(|v| v.sets_size()).max_by_key(|v| v.active_at));
-        // Only viewers that keep the size are left: the terminal stays as it is.
-        if leader.is_none() && viewers.is_some_and(|vs| vs.iter().any(|v| v.keep_size)) {
-            return;
+    /// Apply the claiming viewer's grid and display facts.
+    fn apply_size(&self, st: &mut State, id: u32, leader: usize) {
+        let Some(screen) = st.screens.get_mut(&id) else { return };
+        let viewers = st.viewers.get_mut(&id).expect("claiming viewer is attached");
+        let (cols, rows) = viewers[leader].size;
+        // Invalid requested dimensions must not change the actual grid.
+        let valid_size = cols > 0 && rows > 0;
+        let (cols, rows) = if valid_size { (cols, rows) } else { screen.size() };
+        let resized = screen.size() != (cols, rows);
+        let old_cell = screen.cell_size();
+        viewers[leader].display.apply(screen);
+        let cell_changed = old_cell != screen.cell_size();
+        if resized {
+            screen.resize(cols, rows);
         }
-        let (cols, rows) = leader.map_or_else(|| self.headless(), |v| v.size);
-        let display = leader.map(|v| v.display.clone());
-        if !st.screens.contains_key(&id) {
-            return;
+        let relay = st.relays.entry(id).or_default();
+        let negotiated = viewers[leader].size_control;
+        let report_geometry = negotiated && (resized || cell_changed || relay.geometry_owed);
+        if !negotiated {
+            relay.geometry_owed = false;
         }
-        self.apply_display(st, id, display.as_ref());
+        for (i, v) in viewers.iter_mut().enumerate() {
+            let leads = leader == i;
+            let changed = v.leads != leads;
+            v.leads = leads;
+            if v.size_control {
+                if resized || changed {
+                    v.conn.with(|out| out.size_marker(v.channel, wire::SIZE_CONTROL, &v.size_notice(cols, rows)));
+                }
+            } else if v.resize_notifications && resized {
+                let size = [cols.to_le_bytes(), rows.to_le_bytes()].concat();
+                v.repaint_pending = true;
+                v.conn.repaints.store(true, Ordering::SeqCst);
+                v.conn.with(|out| out.repaint(v.channel, wire::RESIZE, &size));
+            }
+        }
         let rec = st.reg.terminals.get_mut(&id).expect("live terminal");
-        if (rec.cols, rec.rows) == (cols, rows) || cols == 0 || rows == 0 {
-            return;
+        let first_size = valid_size && !rec.sized;
+        if valid_size {
+            rec.sized = true;
         }
-        st.screens.get_mut(&id).expect("live screen").resize(cols, rows);
-        rec.cols = cols;
-        rec.rows = rows;
-        if let Some(link) = st.link(id) {
-            link.send(&proto::json_frame(proto::RESIZE, id, &proto::Size { cols, rows }));
+        if resized {
+            rec.cols = cols;
+            rec.rows = rows;
+            if let Some(link) = st.link(id) {
+                link.send(&proto::json_frame(proto::RESIZE, id, &proto::Size { cols, rows }));
+            }
+            if !first_size {
+                self.save_soon();
+            }
+            self.emit(st, "size", id, serde_json::json!({"cols": cols, "rows": rows}));
         }
-        let size = [cols.to_le_bytes(), rows.to_le_bytes()].concat();
-        for v in st.viewers.get_mut(&id).into_iter().flatten().filter(|v| v.resize_notifications) {
-            v.repaint_pending = true;
-            v.conn.repaints.store(true, Ordering::SeqCst);
-            v.conn.with(|out| out.resize(v.channel, &size));
+        if first_size {
+            self.save(st);
         }
-        self.save_soon();
-        self.emit(st, "size", id, serde_json::json!({"cols": cols, "rows": rows}));
+        self.answer_display_change(st, id, report_geometry);
     }
 
     /// Serialize only the latest grid, when a viewer has credit to receive it.
@@ -480,7 +573,7 @@ impl Core {
         if !st.viewers.get(&id).into_iter().flatten().any(ready) {
             return;
         }
-        let paint = first_paint(st, id, 0, wraps_join(st, id));
+        let paint = first_paint(st, id, 0, false, wraps_join(st, id));
         let recovering = st.screens[&id].continuation().is_none();
         for v in st.viewers.get_mut(&id).into_iter().flatten().filter(|v| ready(v)) {
             v.conn.with(|out| {
@@ -491,16 +584,22 @@ impl Core {
         }
     }
 
-    fn apply_display(&self, st: &mut State, id: u32, display: Option<&Display>) {
+    fn answer_display_change(&self, st: &mut State, id: u32, report_geometry: bool) {
         let answering = answering(st.viewers.get(&id));
         let State { screens, relays, .. } = st;
         let Some(screen) = screens.get_mut(&id) else { return };
-        if let Some(d) = display {
-            d.apply(screen);
-        }
+        let relay = relays.entry(id).or_default();
         // Display changes can notify an idle program, even without a resize or output.
         // In order behind a viewer's image answer; only output begins a wait.
-        let (replies, _) = relays.entry(id).or_default().take_replies(screen, answering);
+        let (mut replies, _) = relay.take_replies(screen, answering, false);
+        if report_geometry && screen.dec_mode(2048) {
+            relay.geometry_owed = false;
+            let (cols, rows) = screen.size();
+            let (width, height) = screen.cell_size();
+            let width = width.saturating_mul(cols.into());
+            let height = height.saturating_mul(rows.into());
+            replies.extend(format!("\x1b[48;{rows};{cols};{height};{width}t").as_bytes());
+        }
         let replies = ordered_replies(st.gates.entry(id).or_default(), &replies);
         if let Some(link) = st.link(id) {
             link.input(id, &replies);
@@ -525,16 +624,33 @@ fn ordered_replies(gate: &mut crate::input::Gate, replies: &[u8]) -> Vec<u8> {
     now
 }
 
+fn owns_size_reports(viewers: Option<&Vec<Viewer>>) -> bool {
+    // A follower's local grid can differ from the applied grid.
+    viewers.is_some_and(|vs| match vs.iter().find(|v| v.leads) {
+        Some(leader) => leader.size_control,
+        None => vs.iter().any(|v| !v.observe),
+    })
+}
+
 /// Whether a viewer could answer an image: observers' replies never reach the program.
 fn answering(viewers: Option<&Vec<Viewer>>) -> bool {
     viewers.is_some_and(|vs| vs.iter().any(|v| !v.observe))
+}
+
+pub(crate) fn recovery_paints<'a>(st: &State, id: u32, viewers: impl Iterator<Item = &'a Viewer>) -> RecoveryPaints {
+    let mut paints = [None, None];
+    for viewer in viewers {
+        paints[viewer.paint_slot()]
+            .get_or_insert_with(|| first_paint(st, id, 0, viewer.size_control, wraps_join(st, id)));
+    }
+    paints
 }
 
 /// The screen, then the latest 7501 report of every record and whether the
 /// program wants win32 key events (both pass through to viewers, so a new one
 /// must see them too; a viewer repainted after falling behind gets the mode
 /// either way).
-pub(crate) fn first_paint(st: &State, id: u32, history: usize, wrap: bool) -> Vec<u8> {
+pub(crate) fn first_paint(st: &State, id: u32, history: usize, size_control: bool, wrap: bool) -> Vec<u8> {
     #[cfg(test)]
     tests::PAINTS.with(|n| n.set(n.get() + 1));
     let screen = &st.screens[&id];
@@ -546,7 +662,7 @@ pub(crate) fn first_paint(st: &State, id: u32, history: usize, wrap: bool) -> Ve
     let kept = primary.as_ref().map_or_else(|| screen.kept_history_rows(), |primary| primary.kept_history_rows());
     let history = history.min(kept as usize);
     crate::paint::within(history, |rows| {
-        let mut paint = paint_state(st, id, screen.paint_with(rows, primary.as_ref(), wrap));
+        let mut paint = paint_state(st, id, screen.paint_with(rows, primary.as_ref(), wrap, size_control));
         if let Some(continuation) = screen.continuation() {
             paint.extend(continuation);
         }
