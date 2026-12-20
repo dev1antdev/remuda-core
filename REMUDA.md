@@ -181,10 +181,12 @@ AGENTS.md and CONTRIBUTING.md hold here too. Where this file says otherwise, thi
   holder asked, under one lock; none without a link) and the import it no longer uses; in
   `runtime.rs` the waiting lookups typed `front::Asked`, a reply answering only the oldest lookup
   asked of its holder (`front::answering`, where it answered every lookup waiting) and a holder's
-  ended link dropping its lookups (`front::link_ended`), and in `holder.rs`'s `FOREGROUND` arm the
-  reply skipped for a command read after a newer core's hello, as `GOODBYE` does, so a look is never
-  an earlier sample; `own_replies` in `holder_proto.rs`'s `Welcome` (true in `holder.rs`, `false` in
-  the four literals of `runtime/tests.rs`), noted per holder in `State.own_replies` by
+  ended link dropping its lookups (`front::link_ended`), a command read after a newer core's hello
+  getting no reply, so a look is never an earlier sample (ours in `holder.rs`'s `FOREGROUND` arm
+  until upstream's fair output, below, whose check before every command in `commands` does it now,
+  for `FOREGROUND` as for any command, so `holder.rs` keeps no line of ours for it); `own_replies`
+  in `holder_proto.rs`'s `Welcome` (true in `holder.rs`, `false` in the four literals of
+  `runtime/tests.rs`), noted per holder in `State.own_replies` by
   `front::linked` where `runtime.rs` keeps a new link, and a guarded send refused as `needs_update`
   on a terminal whose holder lacks it (a holder kept across `rc update`), each of its looks asking
   only such a holder (`front::ask` with `trusted`); the param in `api/types.rs`, `send_for` with its
@@ -358,6 +360,14 @@ AGENTS.md and CONTRIBUTING.md hold here too. Where this file says otherwise, thi
   terminals pending (`core: cannot list holder sockets`) where upstream stops the core's start;
   the test is ours, in `unix.rs`. #534's guard against a core endpoint named like a holder
   (`take_over` skipping it) comes with the upstream tag that brings its `BufReader`.
+- Upstream's fair holder output (herdr-core 8519dde, #577: a bounded queue per terminal, drained
+  in 8 KiB turns in turn) is taken by hand ahead of the tag that carries it: `holder.rs` and
+  `holder/output.rs` are upstream's (our `FOREGROUND` guard went with its per-command check,
+  `terminal.send`'s `foreground` above), `runtime/holders.rs`'s `BufReader` lines sit in our
+  `runtime.rs`, the two Windows tests `tests/windows/restart.rs` adds sit in our `tests/windows.rs`
+  after `restart_and_a_core_crash_keep_terminals_and_stop_leaves_nothing`, and `tests/common/holder.rs`
+  and `tests/holder_output.rs` are added, with `m1.rs`'s raw-holder helpers moved there. At the
+  merge of the tag that carries it, take upstream's side of those lines.
 
 ## Taking upstream's changes
 
