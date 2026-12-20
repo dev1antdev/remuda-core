@@ -125,7 +125,8 @@ AGENTS.md and CONTRIBUTING.md hold here too. Where this file says otherwise, thi
   and are told in turn across watches, 256 events (1 MB) a look; what still waits past 1000 rows
   or 64 KB loses its oldest (never its newest), counted as `lost` on the next row told; a row over
   64 KB is told as the 64 KB around what matched, with `cut`; a terminal without a live screen (finished, or kept between shells) is read from
-  its snapshot; `invalid_regex` names the
+  its snapshot, restored once a look on a blocking thread — the lock is held only to choose what each watch reads and again to tell what
+  it found (`watches.rs`'s `look`; `an_output_watch_on_a_finished_deep_terminal_leaves_the_others_typing`); `invalid_regex` names the
   watch; a terminal on another machine is refused. Ours: `remuda-core/src/watches.rs` (the watches, a task per subscription
   looking every 250 ms at the terminals that printed) and `recent_rows` in
   `ghostty-vt/src/styled.rs` (the last rows' text with soft wraps joined, as `plain_text` reads it);
