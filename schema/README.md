@@ -58,6 +58,7 @@ most 16 MiB.
 | 4 | FOCUS | viewer → core: 1 gained focus, 0 lost it |
 | 5 | FACTS | viewer → core: JSON display facts (`Display` in the schema) |
 | 6 | AUTOMATIC_INPUT | viewer → core: terminal-generated reply bytes, not human activity |
+| 7 | SIZE_CONTROL | core → viewer: u16 LE cols, u16 LE rows, u8 flags (bit 0 means this viewer leads) |
 
 Channel 0 carries JSON-RPC both ways. Calls on it run side by side.
 
@@ -85,11 +86,12 @@ drawn at the terminal's own width, and one that took another size meanwhile hold
 a paint of the old grid. The core never encodes keys: a viewer that honors 9001
 sends key events in that format itself.
 The viewer sends keys as DATA on the same channel, and RESIZE,
-FOCUS and FACTS as it changes. The last active viewer sets the size
-(active: it attached, typed, resized or gained focus); `observe` viewers never type or resize.
+FOCUS and FACTS as it changes. An active attach, typing, a resize or gaining
+focus claims control of the grid and display facts. Detaching leaves the
+applied grid and display facts in place. If the leader leaves, control stays
+vacant until another viewer claims it. Observers never type or resize.
 Automatic query answers (including mode 2048 reports, kitty graphics and XTGETTCAP
-replies) use AUTOMATIC_INPUT, not DATA. Their bytes reach the program unchanged,
-including duplicates from multiple viewers, but do not take size/display ownership
+replies) use AUTOMATIC_INPUT, not DATA. These replies do not take size/display ownership
 or reset the human quiet period. They follow the same input serialization as DATA.
 Tag replies at their source, never by inspecting their bytes; arbitrary splits are valid.
 Cores advertise `automatic_input` in `hello.features`; `terminal.attach` confirms
@@ -97,7 +99,44 @@ Cores advertise `automatic_input` in `hello.features`; `terminal.attach` confirm
 sending kind 6; absent/false means send DATA (legacy activity behavior). Old cores
 ignore unknown local frame kinds, so sending kind 6 without negotiation loses input.
 Relays preserve the tag and close a previously capable stream if support is lost
-on reconnect; attach again to negotiate the fallback. Untagged DATA is unchanged.
+on reconnect; attach again to negotiate the fallback.
+
+### Ordered size control
+
+A viewer can request `size_control: true` on `terminal.attach` when
+`hello.features` includes `size_control`. Require `size_control: true` in the attach
+reply before using this contract. Each relay checks both directions of hello
+and the downstream attach reply. If a relayed channel loses support while
+reconnecting, it closes with `{"reason":"size_control_lost"}`. Attach again
+to negotiate the available behavior.
+
+Apply SIZE_CONTROL at its position in the byte stream, before the following
+DATA. The first notice gives the actual grid and control state before the
+attach paint. Each applied resize sends a notice even when the program has no
+output. A same-size handoff sends a notice to the previous and new leaders.
+Ordinary resizes have no replacement paint. On reconnect or lost output, the
+core sends the latest notice followed by a recovery paint. Negotiated paints
+preserve soft wraps so the viewer and core can reflow the same grid. Notices
+use no DATA credit.
+
+A viewer can include `"size":{"cols":80,"rows":24}` alongside the display fields
+of FACTS. This updates its preferred grid without claiming control. The core
+applies the preference while that viewer leads. RESIZE, entering focus, and
+human DATA claim control. Attach with `resumed: true` to join passively. A
+passive viewer takes control only if there is no leader and the terminal
+either has no explicit or previously claimed size or already matches the
+viewer's grid.
+
+With a negotiated leader, the core sends mode 2048 geometry on subscription
+and when the grid or cell pixels change. With vacant control and at least
+one non-observer follower, the core answers a new subscription with the
+current geometry. If nobody can answer when the program subscribes, the
+core defers its report until a negotiated viewer takes control, even at
+the same geometry. Negotiated viewers suppress their locally generated
+mode 2048 replies. A legacy leader sends its own reports.
+
+### Legacy observer resize notifications
+
 Observers may opt in with `resize_notifications: true` on `terminal.attach`:
 the client must apply incoming RESIZE before consuming subsequent DATA.
 The reply confirms `resize_notifications: true` only when every core on the path
@@ -116,10 +155,11 @@ serialized only when the observer has credit. The attach reply precedes stream
 frames, including on core-to-core relays and reconnects.
 Without this opt-in, existing event-driven observers keep their previous output
 behavior: no additional resize paints or RESIZE frames.
-`keep_size: true` on `terminal.attach` is a viewer that types but never sets the size:
-attaching, typing, RESIZE and FOCUS leave it to the other viewers, and with only such
-viewers left the terminal keeps its size. It opts in to `resize_notifications` like an
-observer; with `observe` it is an observer. Cores advertise `keep_size` in `hello.features`;
+`keep_size: true` on `terminal.attach` is a viewer that types but never claims control
+of the grid: attaching, typing, RESIZE and FOCUS leave control where it is, and its
+display facts never apply. It opts in to `resize_notifications` like an observer (with
+`size_control` it is told the grid and never leads); with `observe` it is an observer.
+Cores advertise `keep_size` in `hello.features`;
 a relay refuses it towards a core that does not (`needs_update`), rather than let that core
 hand it the size, and a stream it reattaches over such a path closes with the error as its
 CLOSE reason (`{"error": …}`). Clients send it only to a core that lists it: an older core
@@ -130,7 +170,8 @@ CREDIT for the bytes it has written out. A viewer that falls more than
 4 MiB behind gets a fresh repaint instead of the backlog. A stalled stream
 never blocks channel 0 or other streams.
 
-A viewer detaches by sending CLOSE; the core answers with an empty CLOSE.
+A viewer detaches by sending CLOSE. The core discards queued output and
+answers with an empty CLOSE, including on relayed streams.
 When the program ends, the core sends CLOSE with
 `{"reason":"exited","exit_code":0,"signal":null}` (`reason` as in the
 terminal record: exited, killed, server_stop, ...).

@@ -92,8 +92,9 @@ fn a_viewer_that_keeps_the_size_types_without_taking_it() {
     desk.conn.send(desk.channel, wire::CLOSE, &[]);
     desk.until("detached", |v| v.closed.is_some());
     assert_eq!(get(&s, &t)["cols"], 100, "the desk left");
-    drop(phone);
-    wait_until("headless again", || get(&s, &t)["cols"] == 200);
+    phone.conn.send(phone.channel, wire::CLOSE, &[]);
+    phone.until("detached", |v| v.closed.is_some());
+    assert_eq!(get(&s, &t)["cols"], 100, "everyone left: the grid stays");
 }
 
 #[test]
@@ -105,7 +106,52 @@ fn an_observer_asking_to_keep_the_size_is_an_observer() {
     assert_eq!(get(&s, &t)["cols"], 100);
     desk.conn.send(desk.channel, wire::CLOSE, &[]);
     desk.until("detached", |v| v.closed.is_some());
-    wait_until("headless with only an observer left", || get(&s, &t)["cols"] == 200);
+    assert_eq!(get(&s, &t)["cols"], 100, "the leader left: control is vacant, the grid stays");
+}
+
+#[test]
+fn a_viewer_that_keeps_the_size_never_claims_vacant_control() {
+    let s = session("0");
+    let t = bytes(&s);
+    let hello = s.connect().call(1, "hello", json!({}));
+    let features = hello["result"]["features"].as_array().unwrap();
+    assert!(["keep_size", "size_control"].iter().all(|f| features.iter().any(|g| g == f)), "{hello}");
+    let size = || (get(&s, &t)["cols"].as_u64(), get(&s, &t)["rows"].as_u64());
+    let mut desk = Viewer::attach(&s, &t, 100, 30, json!({}));
+    assert_eq!(size(), (Some(100), Some(30)));
+    let mut phone = Viewer::attach(&s, &t, 40, 20, json!({"keep_size": true, "resize_notifications": true}));
+    let grid = std::iter::from_fn(|| phone.conn.stash.pop_front().or_else(|| phone.conn.read(Duration::from_secs(2))))
+        .find(|(_, kind, _)| *kind == wire::RESIZE);
+    assert_eq!(grid.map(|(_, _, size)| size), Some(vec![100, 0, 30, 0]), "told the terminal's own grid");
+
+    desk.conn.send(desk.channel, wire::CLOSE, &[]);
+    desk.until("detached", |v| v.closed.is_some());
+    phone.conn.send(phone.channel, wire::RESIZE, &[50, 0, 25, 0]);
+    phone.conn.send(phone.channel, wire::FOCUS, &[1]);
+    phone.typed(b"x");
+    phone.shows("78");
+    assert_eq!(size(), (Some(100), Some(30)), "vacant control stays vacant");
+
+    let mut third = Viewer::attach(&s, &t, 60, 20, json!({"resumed": true}));
+    assert_eq!(size(), (Some(100), Some(30)), "a passive viewer of another size leaves a set grid alone");
+    third.typed(b"x");
+    wait_until("the typing viewer claimed the grid", || size() == (Some(60), Some(20)));
+    let grid = std::iter::from_fn(|| phone.conn.stash.pop_front().or_else(|| phone.conn.read(Duration::from_secs(2))))
+        .find(|(_, kind, _)| *kind == wire::RESIZE);
+    assert_eq!(grid.map(|(_, _, size)| size), Some(vec![60, 0, 20, 0]), "told the new grid before the repaint");
+}
+
+#[test]
+fn a_viewer_that_keeps_the_size_leaves_a_fresh_grid_unset() {
+    let s = session("0");
+    let t = bytes(&s);
+    let size = || (get(&s, &t)["cols"].as_u64(), get(&s, &t)["rows"].as_u64());
+    let mut phone = Viewer::attach(&s, &t, 40, 20, json!({"keep_size": true, "resize_notifications": true}));
+    phone.typed(b"x");
+    phone.shows("78");
+    assert_eq!(size(), (Some(200), Some(120)), "a keep-size viewer takes no size");
+    let _claiming = Viewer::attach(&s, &t, 80, 24, json!({"resumed": true}));
+    assert_eq!(size(), (Some(80), Some(24)), "a passive viewer takes a never-set grid");
 }
 
 #[test]

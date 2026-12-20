@@ -113,7 +113,7 @@ mod tests {
         // The word straddles the wrap; it is history by the time the paint is asked for.
         t.write(b"0123456789abcdefghijKLMNOP\r\none\r\ntwo\r\nthree\r\n");
         let mut fresh = Terminal::new(20, 3, 1 << 20);
-        fresh.write(&t.paint(3));
+        fresh.write(&t.paint_with(3, None, true, false));
         assert!(fresh.plain_text().contains("0123456789abcdefghijKLMNOP"), "{:?}", fresh.plain_text());
     }
 
@@ -122,7 +122,7 @@ mod tests {
         let mut t = Terminal::new(20, 3, 1 << 20);
         t.write(b"0123456789abcdefghijKLMNOP");
         let mut fresh = Terminal::new(20, 3, 1 << 20);
-        fresh.write(&t.paint(0));
+        fresh.write(&t.paint_with(0, None, true, false));
         assert!(fresh.plain_text().contains("0123456789abcdefghijKLMNOP"), "{:?}", fresh.plain_text());
     }
 
@@ -132,7 +132,7 @@ mod tests {
         let mut t = Terminal::new(20, 3, 1 << 20);
         t.write(format!("{head}\u{4e16}\u{754c}\r\none\r\ntwo\r\n").as_bytes());
         let mut fresh = Terminal::new(20, 3, 1 << 20);
-        fresh.write(&t.paint(2));
+        fresh.write(&t.paint_with(2, None, true, false));
         let text = fresh.plain_text();
         // The viewer counts the wide character's cells for itself, so the row it forces keeps its own break.
         assert!(text.contains(&format!("{head}\n\u{4e16}\u{754c}")), "{text:?}");
@@ -144,7 +144,7 @@ mod tests {
         // The wrap's continuation was erased: the row takes no text, but it still takes a row.
         t.write(b"0123456789abc\x1b[2K\r\nnext");
         let mut fresh = Terminal::new(10, 3, 1 << 20);
-        fresh.write(&t.paint(0));
+        fresh.write(&t.paint_with(0, None, true, false));
         assert_eq!(fresh.screen_rows(), t.screen_rows());
     }
 
@@ -154,7 +154,7 @@ mod tests {
         // The row the wrap ran into was inserted away: the row above keeps its wrap, the new one takes no text.
         t.write(b"0123456789abc\x1b[2;1H\x1b[L");
         let mut fresh = Terminal::new(10, 4, 1 << 20);
-        fresh.write(&t.paint(0));
+        fresh.write(&t.paint_with(0, None, true, false));
         assert_eq!(fresh.screen_rows(), t.screen_rows());
     }
 
@@ -164,7 +164,7 @@ mod tests {
         // A row inserted under a wide character's wrap keeps the wrap flag above it and loses its own.
         t.write("123456789\u{4e16}X\x1b[2;1H\x1b[Lnext".as_bytes());
         let mut fresh = Terminal::new(10, 4, 1 << 20);
-        fresh.write(&t.paint(0));
+        fresh.write(&t.paint_with(0, None, true, false));
         assert_eq!(fresh.screen_rows(), t.screen_rows());
     }
 
@@ -174,7 +174,7 @@ mod tests {
         // Both wrap flags survive the erase, and nothing is left to force the wrap the row above leaves to it.
         t.write("123456789\u{4e16}X\x1b[2;2H\x1b[1K".as_bytes());
         let mut fresh = Terminal::new(10, 3, 1 << 20);
-        fresh.write(&t.paint(0));
+        fresh.write(&t.paint_with(0, None, true, false));
         assert_eq!(fresh.screen_rows(), t.screen_rows());
     }
 
@@ -183,7 +183,7 @@ mod tests {
         let mut t = Terminal::new(10, 3, 1 << 20);
         t.write(b"0123456789abc\x1b[?7l");
         let mut fresh = Terminal::new(10, 3, 1 << 20);
-        fresh.write(&t.paint(0));
+        fresh.write(&t.paint_with(0, None, true, false));
         assert_eq!(fresh.screen_rows(), t.screen_rows(), "a joined row is drawn with autowrap on");
         assert!(!fresh.dec_mode(7), "the program's autowrap off goes back with the paint");
     }
@@ -194,7 +194,7 @@ mod tests {
         t.write(b"0123456789abc");
         // A viewer that did not take this grid: its own width, and the rows it is given stay rows.
         let mut fresh = Terminal::new(14, 3, 1 << 20);
-        fresh.write(&t.paint_with(0, None, false));
+        fresh.write(&t.paint_with(0, None, false, false));
         let rows = fresh.screen_rows();
         assert_eq!((rows[0].trim_end(), rows[1].trim_end()), ("0123456789", "abc"));
     }
@@ -205,7 +205,7 @@ mod tests {
         // The last history row ends on the spacer of the wide character the screen's first row owns.
         t.write("123456789\u{4e16}X\r\none\r\ntwo".as_bytes());
         let mut fresh = Terminal::new(10, 3, 1 << 20);
-        fresh.write(&t.paint(1));
+        fresh.write(&t.paint_with(1, None, true, false));
         assert_eq!(fresh.plain_text().matches('\u{4e16}').count(), 1, "{:?}", fresh.plain_text());
     }
 }

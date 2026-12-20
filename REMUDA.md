@@ -74,17 +74,39 @@ AGENTS.md and CONTRIBUTING.md hold here too. Where this file says otherwise, thi
   `stitch.rs` takes too); `interrupt` goes the same way (`api/types.rs`, `input.rs`, `api.rs`, a line
   in `src/SKILL.md`, the generated docs and schema; the tests are ours, `tests/remuda.rs`). A core
   older than this on an added machine ignores `now` and waits as before.
-- `terminal.attach` takes `keep_size`: a viewer that types but never sets the terminal's size,
-  and leaves it as it is when no other viewer sets it (`api/types.rs`, `api.rs` with its
-  `keep_size` feature in hello, `viewers.rs`, `remote/viewers.rs` calling our
-  `remote/remuda.rs`, which refuses it towards a core without that feature and holds its test;
-  a reattach that any core on the path refuses as `needs_update` now ends after the queued output
-  with that error as its CLOSE reason, and the refusal sits on upstream's per-key loop (v0.1.22),
-  which reads each `Relayed` again under the lock before the call, as our test's literal does with
-  its `terminal`, `active_at` and `size_pending`,
-  `remote.rs` declaring that module, a paragraph in `schema/README.md`, the generated schema,
-  `keep_size: false` in the `AttachRequest` literals of `src/runtime/tests.rs` and
-  `src/viewers/tests.rs`; the other test is ours, in `tests/remuda.rs`).
+- `terminal.attach` takes `keep_size`: a viewer that types but never claims control of the grid —
+  attaching, typing, RESIZE and FOCUS leave the grid where it is, and when only such viewers are
+  left it stays. It is a thin layer on upstream's claim model (the next bullet): `viewers.rs`'s
+  `attach` keeps `claim` false for it, `touch` and `viewer_input` record its RESIZE and type its
+  bytes without calling `apply_size`, and its `resize_notifications` is granted as to an observer,
+  never with `size_control` (with which it is told the grid and never leads); with `observe` it is
+  an observer. `api/types.rs`, `api.rs` with its `keep_size` feature in hello, `remote/viewers.rs`
+  calling our `remote/remuda.rs`, which refuses it towards a core without that feature and holds
+  its test; a reattach that any core on the path refuses as `needs_update` now ends after the
+  queued output with that error as its CLOSE reason, and the refusal sits on upstream's per-key
+  loop (v0.1.22), which reads each `Relayed` again under the lock before the call, as our test's
+  literal does with its `terminal`, `active_at` and `size_pending`, `remote.rs` declaring that
+  module, a paragraph in `schema/README.md`, the generated schema, `keep_size: false` in the
+  `AttachRequest` literals of `src/runtime/tests.rs` and `src/viewers/tests.rs`; the tests are
+  ours, in `tests/remuda.rs`.
+- Upstream's size control and claim model, hand-ported ahead of the tag that carries them (469c7c3
+  "stream terminal size and control changes" and 659a754 "keep terminal size when viewers detach",
+  both on upstream master after v0.1.23): an active attach, typing, RESIZE or entering focus claims
+  control of the grid and display facts, a detach leaves the applied grid and facts, a leader
+  leaving leaves control vacant and nothing falls back to the headless size any more; ordered
+  SIZE_CONTROL notices (kind 7), `size_control` in hello and attach, `FACTS.size`, the record's
+  private `sized`, `geometry_owed` in `relay.rs`, the paint's reflow for a negotiated viewer, the
+  relay's `negotiate_size` and `size_control_lost` (`viewers.rs`, `relay.rs`, `wire.rs`,
+  `terminals.rs`, `api.rs`, `api/types.rs`, `api/run.rs`, `config.rs`, `runtime.rs`,
+  `remote.rs`, `remote/viewers.rs`, `stitch.rs`, `schema/README.md`, the generated schema and
+  `docs/commands.md`; their tests in `tests/m2.rs`, `tests/resize_compat.rs`, `tests/remote.rs`,
+  `tests/viewer_activity.rs`, `tests/common/framed.rs`, `src/remote/tests.rs`,
+  `src/terminals.rs`, `ghostty-vt/src/tests.rs`, `wire.rs`). At the merge of that tag: take
+  upstream's side of their hunks and keep ours on top — `keep_size`'s gate in `viewers.rs`,
+  `ghostty-vt/src/lib.rs`'s `paint_with` (`wrap`, `primary`; upstream's `paint_with_reflow` calls
+  it), `viewers.rs`'s `first_paint` (its `wrap` param with `paint::within` and `primary`),
+  `Viewer::knows_the_grid`'s `size_control`, and `wire.rs`'s `now` (the next bullet). 0c5908c
+  (DSR `0n` behind an image query), between them upstream, is not taken.
 - `terminal.read` takes `format: "vt"` (`rc read --format vt`): a live terminal's rows with their
   colors as SGR, each starting with a style reset, history above the screen on the main screen
   only (a full-screen program is not scrolled for it), as many of the newest rows as the caller asks
@@ -259,8 +281,9 @@ AGENTS.md and CONTRIBUTING.md hold here too. Where this file says otherwise, thi
   was dropped whole and the attach never checked, so a densely coloured history left a viewer blank.
   A screen that alone passes the queue still cannot be sent: there is no history left to cut. Ours:
   `paint.rs` with `viewers.rs`'s `first_paint`, and `paint_with` in `ghostty-vt/src/lib.rs` (the
-  prepared primary above goes in, so a candidate restores nothing); in upstream's files `paint`
-  delegating to it and `mod paint;` in `lib.rs`; the `history` param, the generated schema and
+  prepared primary above goes in, so a candidate restores nothing; upstream's `reflow` flag sits
+  beside our `wrap`); in upstream's files `paint` delegating to `paint_with_reflow` and
+  `mod paint;` in `lib.rs`; the `history` param, the generated schema and
   `docs/commands.md`, one
   paragraph in `schema/README.md`; the test is ours, in `tests/remuda.rs`. A core older than this on
   an added machine still drops the paint whole, so a blank viewer there means an update.
@@ -275,11 +298,20 @@ AGENTS.md and CONTRIBUTING.md hold here too. Where this file says otherwise, thi
   a promise `schema/README.md` makes and remuda keeps with xterm's Unicode 11 widths. Autowrap off is the
   program's, but the rows are drawn while it is on, a joined row continuing only by wrapping: it goes back
   after the last cell. Ours: `ghostty-vt/src/wrap.rs`
-  (`joins_wraps`, `ends_on_a_spacer_head`, `ALL_ROWS`, with their tests) and `viewers.rs`'s
-  `Viewer::knows_the_grid` with `wraps_join`; in upstream's files the `unwrap` line in `format_with`,
-  `mod wrap;` and `paint_with` in `ghostty-vt/src/lib.rs`, and a sentence in `schema/README.md`'s attach
-  paragraph, where a viewer applies a paint at the grid it set or was told. A core older than this on an
-  added machine still paints a soft-wrapped row as two lines.
+  (`joins_wraps`, `ends_on_a_spacer_head`, `ALL_ROWS`, with their tests), `viewers.rs`'s
+  `Viewer::knows_the_grid` with `wraps_join`, and inside upstream's `paint_with` the `wrap` gates
+  beside its `reflow` (with `reflow`, upstream's `paint_with_reflow` is byte for byte the paint;
+  without it the `wrap` is ours as before; `paint` is upstream's own and no longer joins); in
+  upstream's files the `trim` line in `format_with`, `continues_wrap` and `cell_size` with the two
+  FFI row declarations, `mod wrap;`, and `paint_with`/`paint_with_reflow` in `ghostty-vt/src/lib.rs`,
+  and a sentence in `schema/README.md`'s attach paragraph, where a viewer applies a paint at the grid
+  it set or was told. A core older than this on an added machine still paints a soft-wrapped row as
+  two lines.
+- A relayed resize with no output ahead of it goes at once: `wire.rs`'s `Outbox` keeps our `now`
+  beside upstream's `markers` -- a RESIZE `size_marker` with nothing pending is due as soon as the
+  stream can send and before its CLOSE, where upstream held it for credit; SIZE_CONTROL notices
+  follow upstream's rule (`remote.rs`'s relayed RESIZE was the #29 stall; ours: `Stream.now`,
+  `size_marker`, `next_frame` and our tests in `wire.rs`).
 - The styled read joins on request: `styled_screen_joined` and `styled_history_joined` (ours,
   `ghostty-vt/src/styled.rs`) join a row that continues the wrap above it (`continues_previous` in `wrap.rs`);
   `terminal.read` takes `join` (API only, no CLI flag) and joins the rows when it is set, so a find crosses a

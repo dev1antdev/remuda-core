@@ -17,6 +17,10 @@
             "description": "True only when the entire path sends RESIZE before replacement paints.\nFalse or absent means the observer must track size changes separately.",
             "type": "boolean"
           },
+          "size_control": {
+            "description": "The entire attach path supports ordered SIZE_CONTROL (kind 7).",
+            "type": "boolean"
+          },
           "terminal": {
             "$ref": "#/components/schemas/Terminal"
           }
@@ -25,7 +29,8 @@
           "channel",
           "terminal",
           "resize_notifications",
-          "automatic_input"
+          "automatic_input",
+          "size_control"
         ],
         "type": "object"
       },
@@ -2130,7 +2135,7 @@
           }
         },
         {
-          "description": "Initial size before the program starts. Omitted: the configured\nheadless size (default 200 columns by 120 rows). Later viewers resize normally.",
+          "description": "Initial size before the program starts. Omitted: the configured\nheadless size (default 200 columns by 120 rows). Viewer claims set later sizes.",
           "name": "size",
           "required": false,
           "schema": {
@@ -2142,7 +2147,7 @@
                 "type": "null"
               }
             ],
-            "description": "Initial size before the program starts. Omitted: the configured\nheadless size (default 200 columns by 120 rows). Later viewers resize normally."
+            "description": "Initial size before the program starts. Omitted: the configured\nheadless size (default 200 columns by 120 rows). Viewer claims set later sizes."
           }
         },
         {
@@ -2697,12 +2702,12 @@
           }
         },
         {
-          "description": "Types, but never sets the terminal's size: its RESIZE only records its own.\nTakes `resize_notifications` like an observer.",
+          "description": "Types, but never claims control of the terminal's grid: its RESIZE only records its own.\nTakes `resize_notifications` like an observer.",
           "name": "keep_size",
           "required": false,
           "schema": {
             "default": false,
-            "description": "Types, but never sets the terminal's size: its RESIZE only records its own.\nTakes `resize_notifications` like an observer.",
+            "description": "Types, but never claims control of the terminal's grid: its RESIZE only records its own.\nTakes `resize_notifications` like an observer.",
             "type": "boolean"
           }
         },
@@ -2727,12 +2732,12 @@
           }
         },
         {
-          "description": "Back after a dropped line: sets the size only once active again.",
+          "description": "Join passively. With no leader, take control only if the grid matches or has never been set.",
           "name": "resumed",
           "required": false,
           "schema": {
             "default": false,
-            "description": "Back after a dropped line: sets the size only once active again.",
+            "description": "Join passively. With no leader, take control only if the grid matches or has never been set.",
             "type": "boolean"
           }
         },
@@ -2744,6 +2749,16 @@
             "maximum": 65535,
             "minimum": 0,
             "type": "integer"
+          }
+        },
+        {
+          "description": "Understands ordered SIZE_CONTROL before paint and for live updates.",
+          "name": "size_control",
+          "required": false,
+          "schema": {
+            "default": false,
+            "description": "Understands ordered SIZE_CONTROL before paint and for live updates.",
+            "type": "boolean"
           }
         },
         {
