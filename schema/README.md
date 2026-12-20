@@ -330,6 +330,11 @@ stand. Cores advertise `output_watches` in `hello.features`; clients send
 `output` only to a core that lists it, since an older core accepts the field
 and never tells.
 
+On Linux, if the core can identify the process but is denied access to its
+working directory, it uses the terminal's latest OSC 7 directory report if it
+names an absolute path on this machine. This is a hint from the terminal;
+the OS directory takes precedence whenever it can be read.
+
 Terminals on machines this core added are in the same stream, addressed as
 seen from here (`rohan/t7`), in the same order and filters (`terminal`,
 `children_of`, labels). When a machine's line comes back, its terminals that
