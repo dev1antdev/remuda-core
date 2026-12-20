@@ -356,9 +356,8 @@ impl Core {
     /// runs any more ended with it (a reboot, a killed holder).
     fn attach_all(self: &Arc<Self>) -> io::Result<()> {
         let prefix = self.holder_prefix();
-        let dir = self.paths.holder_socket.parent().expect("socket has a dir");
-        let entries = match std::fs::read_dir(dir) {
-            Ok(entries) => entries,
+        let sockets = match platform::holder_endpoints(&self.paths.holder_socket, &prefix) {
+            Ok(sockets) => sockets,
             Err(e) => {
                 // Without the holder sockets we cannot tell a dead holder from an
                 // unreadable one; leaving the records live is safer than sweeping
@@ -367,15 +366,6 @@ impl Core {
                 return Ok(());
             }
         };
-        let mut sockets: Vec<PathBuf> = entries
-            .flatten()
-            .map(|e| e.path())
-            .filter(|p| {
-                let p = p.display().to_string();
-                p == self.paths.holder_socket.display().to_string() || (p.starts_with(&prefix) && p.ends_with(".sock"))
-            })
-            .collect();
-        sockets.sort();
         let mut adopted = HashSet::new();
         let mut unstable = false;
         for socket in sockets {

@@ -317,6 +317,13 @@ AGENTS.md and CONTRIBUTING.md hold here too. Where this file says otherwise, thi
   and `viewers.rs`'s `output`; ours: the `scrolled` count there writes through upstream's `terminal`,
   and the tests call our two-argument `take_replies`. At the merge of the tag that carries it, take
   upstream's side of those hunks, keep our `scrolled` line on `terminal`, and drop this entry.
+- Holder discovery (upstream's `platform::holder_endpoints`, ported from herdr-core #534 before its
+  release): a holder directory that cannot be listed is an error on Unix too — `unix.rs`'s
+  `holder_endpoints` reads `read_dir(dir)?` where upstream drops the error into an empty list — and
+  `runtime.rs`'s `attach_all` answers any discovery error, on both platforms, by leaving the
+  terminals pending (`core: cannot list holder sockets`) where upstream stops the core's start;
+  the test is ours, in `unix.rs`. #534's guard against a core endpoint named like a holder
+  (`take_over` skipping it) comes with the upstream tag that brings its `BufReader`.
 
 ## Taking upstream's changes
 
