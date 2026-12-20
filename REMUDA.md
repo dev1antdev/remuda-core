@@ -430,6 +430,16 @@ tag that carries a commit takes its line off.
   for the rename, except `notes.rs`'s `note` keeps our three parameters and `tests/m7.rs` keeps
   both tests; ours: `front.rs`'s `paste_if` and the `Submit` arm of `input.rs`'s `type_in` check
   `status::active`, a clause in `src/SKILL.md`, and the end-to-end test in `tests/remuda.rs`.
+- `1bd90b3` (herdr-core #386): on Linux, when reading a foreground process's folder is denied
+  (`/proc/<pid>/cwd`), `foreground.cwd` falls back to the terminal's latest valid local OSC 7
+  report; the OS folder still wins when readable. Ported in #46. Differs from upstream in: our
+  `watch_foreground` hands `foreground_now` (`started.rs`, which takes the facts read as a closure)
+  upstream's `about` call with its report closure, where upstream calls `about` in its loop; the
+  README paragraph sits after our output-watch paragraphs, before the one upstream puts it before;
+  our older manual (`src/SKILL.md`) gets upstream's last sentence only. Upstream's files as theirs:
+  `foreground.rs` (`read_process_cwd`, `reported_directory`, `about`'s `reported_cwd`), `DATA_PWD`
+  and `reported_pwd` in `ghostty-vt/src/lib.rs`, the test in `tests/foreground.rs`, the paragraph in
+  `schema/README.md`, the generated schema.
 
 ### Upstream after v0.1.23: the herdr network
 

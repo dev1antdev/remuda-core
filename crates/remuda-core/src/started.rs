@@ -16,14 +16,20 @@ impl Core {
     /// creation read before and after the facts, and on Unix only a process of the terminal's own session (its
     /// program's: every process in front of it is in it). A process that left meanwhile, and with it a pid given to a
     /// process of another terminal, tells nothing this look, though the terminal still names the group it led.
-    pub(crate) async fn foreground_now(&self, id: u32) -> (Option<Foreground>, Program) {
+    /// `about` reads the facts about a process (the caller's `foreground::about` and its Linux report fallback), and
+    /// is called with no state lock held.
+    pub(crate) async fn foreground_now(
+        &self,
+        id: u32,
+        about: impl FnOnce(i32) -> Option<Foreground>,
+    ) -> (Option<Foreground>, Program) {
         let program = self.lock().reg.terminals.get(&id).map(Program::of).unwrap_or_default();
         let pgid = self.foreground(id).await;
         if pgid <= 0 {
             return (None, program);
         }
         let before = (of(pgid), since_boot(pgid));
-        let Some(facts) = crate::foreground::about(pgid) else { return (None, program) };
+        let Some(facts) = about(pgid) else { return (None, program) };
         let ours = in_session(pgid, program.pid);
         let after = (of(pgid), since_boot(pgid));
         let same = before == after && ours && self.foreground(id).await == pgid;
