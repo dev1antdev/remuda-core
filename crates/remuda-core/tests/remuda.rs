@@ -526,6 +526,31 @@ fn a_send_naming_done_to_a_blocked_program_is_refused_as_blocked_unless_forced()
 }
 
 #[test]
+fn a_dialog_reported_only_as_a_child_record_refuses_a_guarded_send_and_force_answers_it() {
+    let mut s = session("0");
+    s.env.push(("RC_STARTED_MS".into(), "100".into()));
+    let program = "r state=blocked:app=codex:kind=permission:id=startup/trust; read -r l; echo got:$l; sleep 100";
+    let t = run(&s, &["sh", "-c", &script(&s, program)]);
+    wait_until("the dialog", || get(&s, &t)["records"]["startup/trust"]["state"] == "blocked");
+    assert!(get(&s, &t)["status"].is_null(), "{}", get(&s, &t));
+    wait_until("the program in front", || in_front(&s, &t) > 0);
+    let front = in_front(&s, &t);
+    for guard in [json!({"foreground": front}), json!({"if": "idle"}), json!({"if": "idle", "foreground": front})] {
+        let mut params = json!({"terminal": t, "text": "nope"});
+        params.as_object_mut().unwrap().extend(guard.as_object().unwrap().clone());
+        let reply = s.connect().call(1, "terminal.send", params);
+        assert_eq!(reply["error"]["data"]["kind"], "blocked", "{guard}: {reply}");
+    }
+    std::thread::sleep(Duration::from_millis(300));
+    let screen = text(&s, &t);
+    assert!(!screen.contains("nope") && !screen.contains("got:"), "typed into the dialog: {screen}");
+    let answer = json!({"terminal": t, "text": "yes", "if": "blocked", "force": true, "foreground": front});
+    let reply = s.connect().call(1, "terminal.send", answer);
+    assert!(reply["error"].is_null(), "{reply}");
+    wait_until("the forced answer and its Enter went in", || text(&s, &t).contains("got:yes"));
+}
+
+#[test]
 fn a_send_naming_done_types_nothing_once_the_program_works_while_a_draft_waited() {
     let mut s = session("0");
     s.env.push(("RC_DRAFT_MS".into(), "2000".into()));

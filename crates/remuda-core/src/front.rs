@@ -196,7 +196,7 @@ impl Core {
     /// Writes a `conditional` paste, its status checked under the lock it is written under.
     pub(crate) fn paste_if(&self, id: u32, bytes: &[u8], want: &str, force: bool) -> Result<(), RpcError> {
         let st = self.lock();
-        still(id, st.reg.terminals.get(&id).and_then(|t| t.status.as_ref()), want, force)?;
+        still(id, st.reg.terminals.get(&id).and_then(crate::status::active), want, force)?;
         if let Some(link) = st.link(id) {
             link.input(id, bytes);
         }

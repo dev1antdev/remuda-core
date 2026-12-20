@@ -367,7 +367,7 @@ fn working(t: &Terminal) -> bool {
 }
 
 fn state_word(t: &Terminal) -> Option<String> {
-    t.status.as_ref().map(|s| s.state.clone())
+    crate::status::state(t).map(String::from)
 }
 
 /// A paste the way a terminal sends one: bracketed when the program asked.
@@ -488,7 +488,7 @@ impl Core {
                 }
                 Step::Submit { bytes, only_if, force } => {
                     let st = self.lock();
-                    let status = st.reg.terminals.get(&id).and_then(|t| t.status.as_ref());
+                    let status = st.reg.terminals.get(&id).and_then(crate::status::active);
                     if let Err(e) = crate::front::submit(id, status, only_if.as_deref(), force) {
                         refused = Some(e);
                         break;
@@ -546,7 +546,7 @@ impl Core {
                         format!(
                             "{} is blocked ({})",
                             crate::terminals::address(id),
-                            t.status.as_ref().and_then(|s| s.kind.as_deref()).unwrap_or("waiting")
+                            crate::status::active(t).and_then(|s| s.kind.as_deref()).unwrap_or("waiting")
                         ),
                         format!(
                             "typing would answer its dialog; read its screen first (rc read {}), or --force",
