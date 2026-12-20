@@ -66,6 +66,29 @@ pub fn connect(path: &Path) -> io::Result<Stream> {
     Stream::connect(path)
 }
 
+/// The legacy holder and this session's generations (`<prefix><id>.sock`) in
+/// the holder's dir, sorted. A dir that cannot be listed is an error (remuda), never
+/// an empty list: that would end every terminal its holders still run.
+pub(crate) fn holder_endpoints(legacy: &Path, prefix: &str) -> io::Result<Vec<PathBuf>> {
+    let dir = legacy.parent().expect("socket has a dir");
+    let legacy = legacy.display().to_string();
+    let mut sockets: Vec<PathBuf> = std::fs::read_dir(dir)?
+        .flatten()
+        .map(|e| e.path())
+        .filter(|p| {
+            let p = p.display().to_string();
+            p == legacy || (p.starts_with(prefix) && p.ends_with(".sock"))
+        })
+        .collect();
+    sockets.sort();
+    Ok(sockets)
+}
+
+/// Any socket path that fits can keep its holders beside it.
+pub fn check_socket(_socket: &Path) -> Result<(), crate::rpc::RpcError> {
+    Ok(())
+}
+
 pub fn may_autostart(_explicit: bool) -> Result<(), crate::rpc::RpcError> {
     Ok(())
 }
@@ -460,6 +483,14 @@ mod tests {
             assert!(std::time::Instant::now() < deadline, "display socket stayed live after listener drop");
             std::thread::sleep(std::time::Duration::from_millis(5));
         }
+    }
+
+    #[test]
+    fn a_holder_dir_that_cannot_be_listed_is_an_error_not_an_empty_list() {
+        let dir = std::env::temp_dir().join(format!("rc-no-holders-{}", crate::platform::random_hex()));
+        let legacy = dir.join("s.holder.sock");
+        let prefix = format!("{}/s.holder.", dir.display());
+        assert!(holder_endpoints(&legacy, &prefix).is_err());
     }
 
     #[test]

@@ -45,6 +45,7 @@ impl Paths {
                 "use a shorter RC_SESSION (or socket in the config)",
             ));
         }
+        crate::platform::check_socket(&socket)?;
         Ok(Paths { socket, holder_socket, config, state })
     }
 
