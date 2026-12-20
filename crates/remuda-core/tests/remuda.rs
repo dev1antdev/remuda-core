@@ -374,6 +374,75 @@ fn an_output_watch_outlives_a_kept_terminal_restarting() {
     assert_eq!(heard, "two FAIL");
 }
 
+// An output watch on a finished terminal restores its screen from the snapshot, which takes a while for a deep
+// history. The core runs its tasks on one thread, so the restore is worked out off it and its lock is held only to
+// choose what each watch reads and to tell what it found: another terminal must keep being typed into meanwhile.
+#[test]
+fn an_output_watch_on_a_finished_deep_terminal_leaves_the_others_typing() {
+    let s = session("0");
+    std::fs::create_dir_all(s.root.join("config/remuda-core")).unwrap();
+    std::fs::write(s.root.join("config/remuda-core/config.toml"), "headless = \"200x50\"\nhistory_mb = 20\n").unwrap();
+    let deep =
+        s.json(&["run", "--bg", "sh", "-c", "seq 1 40000 | awk '{ printf \"%0200d\\n\", $1 }'; printf END"])["address"]
+            .as_str()
+            .unwrap()
+            .to_string();
+    wait_until("finished", || get(&s, &deep)["state"] == "finished");
+    let snapshot = s.root.join(format!("state/remuda-core/test/screens/{deep}.snap"));
+    let size = std::fs::metadata(&snapshot).expect("the finished terminal's snapshot").len();
+    assert!(size > 1 << 20, "the snapshot is {size} bytes: not deep enough");
+    let other = bytes(&s);
+
+    let mut reader = s.connect();
+    let mut fast = s.connect();
+    let mut typist = s.connect();
+    let reading = Arc::new(AtomicBool::new(true));
+    let (looked, event, worst) = std::thread::scope(|scope| {
+        let done = Arc::clone(&reading);
+        let handle = scope.spawn(move || {
+            let watches: Vec<_> = (1..=200)
+                .map(|n| {
+                    json!({
+                        "id": format!("w{n}"),
+                        "terminal": deep,
+                        "match": {"type": "substring", "value": "END"},
+                        "lines": n,
+                    })
+                })
+                .collect();
+            let began = Instant::now();
+            let reply = reader.call(1, "events.subscribe", json!({"output": watches}));
+            assert!(reply["result"]["seq"].is_u64(), "{reply}");
+            let event = next_event(&mut reader, |m| m["params"]["type"] == "output");
+            let looked = began.elapsed();
+            done.store(false, Ordering::SeqCst);
+            (looked, event)
+        });
+        let typing = Arc::clone(&reading);
+        let into = &other;
+        scope.spawn(move || {
+            while typing.load(Ordering::SeqCst) {
+                // Keys carry their own 30 ms gap, so a key's own round trip says little about the lock; the
+                // terminal.get below is the probe that sees a held core.
+                let reply = typist.call(9, "terminal.keys", json!({"terminal": into, "keys": ["a"], "now": true}));
+                assert!(reply.get("error").is_none(), "{reply}");
+            }
+        });
+        std::thread::sleep(Duration::from_millis(2));
+        let mut worst = Duration::ZERO;
+        while reading.load(Ordering::SeqCst) {
+            let t = Instant::now();
+            fast.call(2, "terminal.get", json!({"terminal": other}));
+            worst = worst.max(t.elapsed());
+        }
+        let (looked, event) = handle.join().unwrap();
+        (looked, event, worst)
+    });
+    assert_eq!(event["params"]["data"]["line"], "END");
+    assert_eq!(event["params"]["data"]["fresh"], true);
+    assert!(worst * 3 < looked, "a terminal was held up {worst:?} while a watch's {looked:?} look ran");
+}
+
 /// The process group in front of `t`, once the core has looked (0 before).
 fn in_front(s: &Session, t: &str) -> i64 {
     get(s, t)["foreground"]["pid"].as_i64().unwrap_or(0)

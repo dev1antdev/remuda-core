@@ -4,11 +4,11 @@
 
 use crate::events::{Filter, Sink};
 use crate::rpc::RpcError;
-use crate::runtime::Core;
+use crate::runtime::{Core, State};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 use std::time::Duration;
@@ -64,7 +64,6 @@ pub struct Watch {
     find: Find,
     /// The matching rows standing at the last look, each with its place and how many times it stands there.
     seen: HashMap<(String, u64), usize>,
-    /// Rows seen and not told yet, each with whether it stood there when the watch began.
     /// Rows seen and not told yet, as told: the text, whether it stood there when
     /// the watch began, whether it was cut, and its place in the terminal.
     pending: VecDeque<(String, bool, bool, u64)>,
@@ -167,7 +166,7 @@ pub fn start(core: Arc<Core>, sink: Sink, filter: Filter, mut watches: Vec<Watch
     tokio::spawn(async move {
         let mut printed: HashMap<u32, u64> = HashMap::new();
         let mut turn = 0;
-        while look(&core, &sink, &filter, &mut watches, &mut printed, turn) {
+        while look(&core, &sink, &filter, &mut watches, &mut printed, turn).await {
             turn += 1;
             tokio::time::sleep(EVERY).await;
         }
@@ -194,25 +193,52 @@ impl Budget {
 /// Rows of one terminal and count, read once a look and shared by the watches asking for them.
 type LookedRows = HashMap<(u32, usize), Option<Vec<(u64, String)>>>;
 
-/// One look: the terminals that printed since the last are read, then each
-/// watch's waiting rows are told in turn as far as one look goes. False once
-/// the subscription is gone.
-fn look(
-    core: &Core,
+/// What one look reads, chosen under the lock.
+struct Due {
+    /// The watches to look at this time.
+    watches: Vec<usize>,
+    /// Rows read from live screens, by terminal and count.
+    rows: LookedRows,
+    /// Terminals read from their snapshot, with every count asked of each.
+    saved: HashMap<u32, Vec<usize>>,
+    /// Terminals with no live screen that are gone or finished: their watches end with this look.
+    ended: HashSet<u32>,
+}
+
+/// One look: chooses under the lock, restores snapshots off it, then observes and tells under it; false once gone.
+async fn look(
+    core: &Arc<Core>,
     sink: &Sink,
     filter: &Filter,
     watches: &mut [Watch],
     printed: &mut HashMap<u32, u64>,
     turn: usize,
 ) -> bool {
-    let mut st = core.lock();
-    let alive = match sink {
-        Sink::Framed { conn, channel } => core.subscribed(&st, conn, *channel),
+    let Some(mut due) = choose(core, sink, watches, printed) else { return false };
+    if !due.saved.is_empty() {
+        let (owned, saved) = (Arc::clone(core), std::mem::take(&mut due.saved));
+        let Ok(rows) = tokio::task::spawn_blocking(move || from_snapshots(&owned, saved)).await else {
+            return false;
+        };
+        due.rows.extend(rows);
+    }
+    apply(core, sink, filter, watches, due, turn)
+}
+
+/// Whether the subscription still stands.
+fn alive(core: &Core, st: &State, sink: &Sink) -> bool {
+    match sink {
+        Sink::Framed { conn, channel } => core.subscribed(st, conn, *channel),
         Sink::Plain { tx, .. } => !tx.is_closed(),
         Sink::Waiter(_) => false,
-    };
-    if !alive {
-        return false;
+    }
+}
+
+/// What each due watch reads, chosen under the lock; live screens read here and the rest left for their snapshots.
+fn choose(core: &Core, sink: &Sink, watches: &[Watch], printed: &mut HashMap<u32, u64>) -> Option<Due> {
+    let st = core.lock();
+    if !alive(core, &st, sink) {
+        return None;
     }
     let moved: Vec<u32> = watches
         .iter()
@@ -222,13 +248,52 @@ fn look(
             printed.insert(*id, now) != Some(now)
         })
         .collect();
-    let mut rows: LookedRows = HashMap::new();
-    for w in watches.iter_mut().filter(|w| !w.done && (!w.looked || moved.contains(&w.terminal))) {
-        if let Some(lines) = rows.entry((w.terminal, w.lines)).or_insert_with(|| recent(core, &st, w)) {
+    let mut due = Due { watches: Vec::new(), rows: HashMap::new(), saved: HashMap::new(), ended: HashSet::new() };
+    for (i, w) in watches.iter().enumerate().filter(|(_, w)| !w.done && (!w.looked || moved.contains(&w.terminal))) {
+        due.watches.push(i);
+        if let Some(screen) = st.screens.get(&w.terminal) {
+            due.rows.entry((w.terminal, w.lines)).or_insert_with(|| Some(screen.recent_rows_at(w.lines)));
+            continue;
+        }
+        let Some(t) = st.reg.terminals.get(&w.terminal) else {
+            due.ended.insert(w.terminal);
+            continue;
+        };
+        due.saved.entry(w.terminal).or_default().push(w.lines);
+        if !t.is_live() {
+            due.ended.insert(w.terminal);
+        }
+    }
+    Some(due)
+}
+
+/// Restores each terminal's snapshot once for every count asked, its rows taken, on a blocking thread.
+fn from_snapshots(core: &Core, saved: HashMap<u32, Vec<usize>>) -> LookedRows {
+    let mut rows = LookedRows::new();
+    for (id, mut counts) in saved {
+        counts.sort_unstable();
+        counts.dedup();
+        let screen = std::fs::read(core.snapshot_path(id)).ok().and_then(|bytes| core.restored(&bytes));
+        for lines in counts {
+            rows.insert((id, lines), screen.as_ref().map(|screen| screen.recent_rows_at(lines)));
+        }
+    }
+    rows
+}
+
+/// Under the lock, due watches observe their rows and end if their terminal is gone, then waiting rows are told.
+fn apply(core: &Core, sink: &Sink, filter: &Filter, watches: &mut [Watch], due: Due, turn: usize) -> bool {
+    let mut st = core.lock();
+    if !alive(core, &st, sink) {
+        return false;
+    }
+    for i in due.watches {
+        let w = &mut watches[i];
+        if let Some(Some(lines)) = due.rows.get(&(w.terminal, w.lines)) {
             observe(w, lines);
         }
-        if !st.screens.contains_key(&w.terminal) {
-            w.done = st.reg.terminals.get(&w.terminal).is_none_or(|t| !t.is_live());
+        if due.ended.contains(&w.terminal) {
+            w.done = true;
         }
     }
     let events = tell(watches, turn, &mut Budget { events: EVENTS_PER_LOOK, bytes: BYTES_PER_LOOK });
@@ -257,16 +322,6 @@ fn look(
         }
     }
     true
-}
-
-/// A watch's last rows: the live screen's, or while it has none, those of the screen it left.
-fn recent(core: &Core, st: &crate::runtime::State, w: &Watch) -> Option<Vec<(u64, String)>> {
-    if let Some(screen) = st.screens.get(&w.terminal) {
-        return Some(screen.recent_rows_at(w.lines));
-    }
-    st.reg.terminals.get(&w.terminal)?;
-    let saved = std::fs::read(core.snapshot_path(w.terminal)).ok()?;
-    Some(ghostty_vt::Terminal::restore(&saved, core.history_bytes())?.recent_rows_at(w.lines))
 }
 
 /// Queues the matching lines that came into view since the last look, in their order.
