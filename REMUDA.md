@@ -23,8 +23,15 @@ AGENTS.md and CONTRIBUTING.md hold here too. Where this file says otherwise, thi
   the API as released, pushes, waits for CI and tags `remuda-vX.Y.Z`, and
   `.github/workflows/remuda-release.yml` builds the five targets and publishes them. The version line
   is our own: it begins at 0.2.0, a patch for each of our releases, a minor for each upstream merge.
-  macOS builds are signed ad-hoc (no Apple Developer ID): macOS asks again for its privacy access
-  after each update. Windows builds are unsigned. Upstream's `.github/workflows/release.yml` signs
+  macOS releases are signed by `scripts/remuda-mac-sign` with remuda-core's own self-signed
+  code-signing certificate (no Apple Developer ID, no notarization): its SHA-1 is pinned in
+  `crates/remuda-core/src/platform/macos_bundle.rs`, `distribution/install.sh` and the script.
+  The certificate and its password live in this repository's `release` environment as
+  `REMUDA_SIGNING_P12` (base64 .p12) and `REMUDA_SIGNING_PASSWORD`, which only `remuda-v*` tags
+  may use; keep an offline backup of the key, since losing it means a new certificate and new
+  pins. macOS keys the privacy access it gave to that certificate, so a permission survives
+  later releases; PR and manual builds stay ad-hoc. Windows builds are unsigned. Upstream's
+  `.github/workflows/release.yml` signs
   with Herdr's secrets and publishes to Herdr's servers: it stays disabled, never enable it; the
   justfile's `release-prepare` and `release-publish` are its recipes (a `v*` tag, a CHANGELOG entry):
   never run them. CHANGELOG.md is upstream's history; our release notes are GitHub's, from the pull
@@ -63,10 +70,11 @@ AGENTS.md and CONTRIBUTING.md hold here too. Where this file says otherwise, thi
 - `scripts/install-local.sh`: makes the `rc` link only when no other `rc` is on PATH.
 - Our releases' addresses and their check: `crates/remuda-core/src/releases.rs` (the GitHub layout,
   `latest/download` and `download/remuda-v<version>`), `distribution/install.sh` and `install.ps1`,
-  `scripts/manifest`, the tests' fake releases, and the ad-hoc signature accepted in
-  `platform/mod.rs`, `platform/macos_bundle.rs` and `install.sh` (which checks the identifier before
-  anything in the bundle runs, for any release address); `docs/security.md` says so. `macos_bundle.rs` still tries Herdr's
-  team first, upstream's lines kept as they are: no build of ours carries it.
+  `scripts/manifest`, the tests' fake releases, our certificate and the ad-hoc signature accepted in
+  `platform/mod.rs`, `platform/macos_bundle.rs` and `install.sh` (which checks ours, or the identifier
+  ad-hoc, before anything in the bundle runs, for any release address); `scripts/remuda-mac-sign` and
+  the workflow's `release` environment pin and use that certificate; `docs/security.md` says so.
+  `macos_bundle.rs` still tries Herdr's team first, upstream's lines kept as they are: no build of ours carries it.
 - `distribution/macos-signing.md`: a line saying it describes upstream's release, not ours.
 - `terminal.keys` takes `now` (`rc keys --now`): keys a person pressed in remuda go without the
   quiet pause after their typing, and past a `keys` call already waiting for that pause. They take no

@@ -314,7 +314,7 @@ pub fn legacy_bundle_notice(state: &std::path::Path) {
 pub fn verify_release_bundle(path: &std::path::Path) -> std::io::Result<()> {
     #[cfg(target_os = "macos")]
     if macos_bundle::source_is_bundle(path) {
-        // Our releases are signed ad-hoc (REMUDA.md): there is no Developer ID to insist on.
+        // Our releases carry remuda-core's own certificate (REMUDA.md); local and other-service builds may be ad-hoc.
         let local = true;
         macos_bundle::verify(path.parent().unwrap().parent().unwrap().parent().unwrap(), local)?;
     }

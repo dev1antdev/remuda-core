@@ -87,9 +87,12 @@ if [ "$bundle" = 1 ] && [ -x "$tmp/remuda core.app/Contents/MacOS/remuda-core" ]
   action=installed
   [ ! -x "$bin/remuda-core" ] || action=updated
   bundled="$tmp/remuda core.app/Contents/MacOS/remuda-core"
-  # Before anything in the bundle runs: our releases are signed ad-hoc with this identifier (REMUDA.md).
-  /usr/bin/codesign -dv "$tmp/remuda core.app" 2>&1 | grep -qx 'Signature=adhoc' &&
-    /usr/bin/codesign --verify --strict -R '=identifier "dev.mardeus.remuda-core"' "$tmp/remuda core.app" || fail "not a remuda-core release"
+  # Before anything in the bundle runs: our releases carry our own certificate; local and test releases may be ad-hoc (REMUDA.md).
+  ours='=identifier "dev.mardeus.remuda-core" and certificate leaf = H"77655830054ad9670435c629b236501214755d6f"'
+  /usr/bin/codesign --verify --strict -R "$ours" "$tmp/remuda core.app" 2>/dev/null ||
+    { /usr/bin/codesign -dv "$tmp/remuda core.app" 2>&1 | grep -qx 'Signature=adhoc' &&
+      /usr/bin/codesign --verify --strict -R '=identifier "dev.mardeus.remuda-core"' "$tmp/remuda core.app"; } ||
+    fail "not a remuda-core release"
   if [ "$action" = updated ]; then
     installed=$("$bin/remuda-core" --version)
     candidate=$("$bundled" --version)
