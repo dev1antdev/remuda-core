@@ -1,0 +1,60 @@
+#!/bin/bash
+# Signs remuda-core's macOS release targets with remuda-core's own self-signed
+# code-signing certificate (REMUDA.md). Its SHA-1 is pinned here, in
+# distribution/install.sh and in crates/remuda-core/src/platform/macos_bundle.rs:
+# macOS keys the privacy access given to remuda core.app to that certificate,
+# so every later build keeps what the user allowed.
+# REMUDA_SIGNING_P12 (base64 .p12) and REMUDA_SIGNING_PASSWORD come from the
+# release environment of remuda-release.yml; they are never printed.
+set -euo pipefail
+
+bin=${1:?usage: remuda-mac-sign path}
+root=$(cd "$(dirname "$0")/.." && pwd)
+PINNED=77655830054ad9670435c629b236501214755d6f
+REQUIREMENT="=identifier \"dev.mardeus.remuda-core\" and certificate leaf = H\"$PINNED\""
+p12=${REMUDA_SIGNING_P12:-}
+password=${REMUDA_SIGNING_PASSWORD:-}
+if [[ -z $p12 || -z $password ]]; then
+  echo 'remuda-mac-sign: missing REMUDA_SIGNING_P12 or REMUDA_SIGNING_PASSWORD' >&2
+  exit 1
+fi
+
+umask 077
+work=$(mktemp -d)
+keychain="$work/signing.keychain-db"
+searched=()
+while IFS= read -r entry; do
+  searched+=("$entry")
+done < <(security list-keychains -d user | sed 's/^[[:space:]]*"//; s/"[[:space:]]*$//')
+cleanup() {
+  security list-keychains -d user -s "${searched[@]}" >/dev/null 2>&1 || true
+  security delete-keychain "$keychain" >/dev/null 2>&1 || true
+  rm -rf "$work"
+}
+trap cleanup EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
+printf '%s' "$p12" | base64 --decode > "$work/certificate.p12"
+keychain_password=$(head -c 32 /dev/urandom | od -An -tx1 | tr -d ' \n')
+security create-keychain -p "$keychain_password" "$keychain"
+security set-keychain-settings -lut 21600 "$keychain"
+security unlock-keychain -p "$keychain_password" "$keychain"
+security import "$work/certificate.p12" -k "$keychain" -P "$password" -T /usr/bin/codesign
+security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$keychain_password" "$keychain" >/dev/null
+security list-keychains -d user -s "$keychain" "${searched[@]}"
+# Without -v: a self-signed identity is untrusted and -v would hide it.
+identity=$(security find-identity -p codesigning "$keychain" |
+  sed -n 's/^[[:space:]]*[0-9]*) \([0-9A-Fa-f]\{40\}\) .*/\1/p' | tr 'A-F' 'a-f' | grep -x "$PINNED" | head -n 1 || true)
+[[ -n $identity ]] || {
+  echo "remuda-mac-sign: the certificate in REMUDA_SIGNING_P12 is not the pinned one ($PINNED)" >&2
+  exit 1
+}
+sign() {
+  codesign --force --options runtime --entitlements "$root/distribution/macos-entitlements.plist" \
+    --identifier dev.mardeus.remuda-core --timestamp=none --keychain "$keychain" --sign "$identity" "$1"
+}
+if [[ -d $bin/Contents/MacOS ]]; then
+  sign "$bin/Contents/MacOS/remuda-core"
+fi
+sign "$bin"
+codesign --verify --strict -R "$REQUIREMENT" "$bin"

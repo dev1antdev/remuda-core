@@ -102,9 +102,11 @@ Windows builds are not signed. A browser download of one may be blocked by Smart
 Only use a build you trust. The updater's compatibility checks are not a review of its code.
 
 On macOS, a release that ships `remuda core.app` installs as that bundle when rc is installed under your home folder and not as root.
-Releases are signed ad-hoc, with no Apple Developer ID: the installer and `rc update` refuse a bundle unless `codesign` finds its identifier `dev.mardeus.remuda-core`.
-An ad-hoc signature changes with every build, so macOS asks again for the privacy access it gave the previous one.
+Releases are signed with remuda-core's own certificate, with no Apple Developer ID and no notarization: the installer and `rc update` refuse a bundle unless `codesign` finds remuda-core's certificate or an ad-hoc signature with the identifier `dev.mardeus.remuda-core`.
+macOS keys the privacy access it gave to that certificate, so a permission the user allowed survives later signed releases.
+A release signed ad-hoc starts the privacy subject over: the installer and `rc update` still take one (local builds, another `RC_RELEASES_URL`), and terminals started on it keep that build and may be asked again until they are closed.
+A core older than the first signed release refuses the signed one in its own `rc update`; run the installer (or remuda's "Update remuda-core") once.
 Once rc runs from the bundle, an update will not replace it with a bare executable.
 As root or outside your home folder, they install the plain `remuda-core` executable, checked only by its SHA-256.
 With another `RC_RELEASES_URL`, or `rc update --from` a bundle, that service or file is trusted as it is, under the same check.
-The identifier check catches a damaged or wrong bundle, not a forged one: anyone can sign ad-hoc with that identifier, and only GitHub and HTTPS stand behind the download.
+The check catches a damaged or wrong bundle, not a forged one: anyone can sign ad-hoc with that identifier, and our certificate is pinned by its SHA-1, not by its name; only GitHub and HTTPS stand behind the download.

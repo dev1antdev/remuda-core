@@ -1,6 +1,6 @@
 # Our release (REMUDA.md): scripts/release pushes a tag `remuda-v<version>` matching
 # crates/remuda-core/Cargo.toml, and this builds the five targets upstream's release.yml builds,
-# signs macOS ad-hoc and publishes a GitHub Release. A pull request that touches the packaging, and
+# signs macOS with our certificate on a tag (ad-hoc on a PR or manual run) and publishes a GitHub Release. A pull request that touches the packaging, and
 # a manual run, build the same five without publishing.
 name: remuda-release
 
@@ -14,6 +14,7 @@ on:
       - scripts/fetch-conpty.ps1
       - scripts/mac-bundle
       - scripts/mac-sign
+      - scripts/remuda-mac-sign
       - scripts/manifest
       - scripts/package
   workflow_dispatch:
@@ -29,9 +30,12 @@ concurrency:
 env:
   RUST_TOOLCHAIN: 1.95.0
   IS_TAG: ${{ github.ref_type == 'tag' }}
+  SIGNED: ${{ github.event_name == 'push' && github.ref_type == 'tag' }}
 
 jobs:
   build:
+    # Only tag pushes can use the release environment's signing certificate.
+    environment: ${{ github.event_name == 'push' && github.ref_type == 'tag' && 'release' || 'build' }}
     strategy:
       # Every target reports: publish needs all five anyway.
       fail-fast: false
@@ -77,12 +81,21 @@ jobs:
       - name: Assemble macOS bundle
         if: runner.os == 'macOS'
         run: sh scripts/mac-bundle target/${{ matrix.target }}/release/remuda-core 'target/${{ matrix.target }}/release/remuda core.app'
-      # No certificate is given, so mac-sign signs ad-hoc with our identifier.
-      - name: Sign macOS bundle and standalone executable
-        if: runner.os == 'macOS'
+      # PR and manual builds: no certificate, so mac-sign signs ad-hoc with our identifier.
+      - name: Sign macOS bundle and standalone executable (ad-hoc)
+        if: runner.os == 'macOS' && env.SIGNED != 'true'
         run: |
           scripts/mac-sign 'target/${{ matrix.target }}/release/remuda core.app'
           scripts/mac-sign 'target/${{ matrix.target }}/release/remuda-core'
+      # Tag releases: remuda-core's own certificate, so the privacy access macOS gave one release holds for later ones.
+      - name: Sign macOS bundle and standalone executable (remuda-core certificate)
+        if: runner.os == 'macOS' && env.SIGNED == 'true'
+        env:
+          REMUDA_SIGNING_P12: ${{ secrets.REMUDA_SIGNING_P12 }}
+          REMUDA_SIGNING_PASSWORD: ${{ secrets.REMUDA_SIGNING_PASSWORD }}
+        run: |
+          scripts/remuda-mac-sign 'target/${{ matrix.target }}/release/remuda core.app'
+          scripts/remuda-mac-sign 'target/${{ matrix.target }}/release/remuda-core'
       - name: Pack
         if: runner.os != 'Windows'
         run: |

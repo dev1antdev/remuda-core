@@ -6,6 +6,9 @@ use std::process::Command;
 
 pub const EXECUTABLE: &str = "Contents/MacOS/remuda-core";
 const REQUIREMENT: &str = "=identifier \"dev.mardeus.remuda-core\" and anchor apple generic and certificate leaf[subject.OU] = \"2W9652Q7QR\"";
+// remuda-core's own release certificate (scripts/remuda-mac-sign): the stable identity the privacy access goes with.
+const OURS: &str =
+    "=identifier \"dev.mardeus.remuda-core\" and certificate leaf = H\"77655830054ad9670435c629b236501214755d6f\"";
 const LSREGISTER: &str =
     "/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister";
 
@@ -30,7 +33,7 @@ pub fn verify(path: &Path, local: bool) -> io::Result<()> {
             &["--verify".as_ref(), "--strict".as_ref(), "-R".as_ref(), requirement.as_ref(), path.as_os_str()],
         )
     };
-    if verify(REQUIREMENT).is_ok() {
+    if verify(REQUIREMENT).is_ok() || verify(OURS).is_ok() {
         return Ok(());
     }
     // Explicit local builds can be ad-hoc, but another team's signature is never ours.
