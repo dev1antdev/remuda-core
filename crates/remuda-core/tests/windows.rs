@@ -480,6 +480,31 @@ fn the_cores_pipe_answers_the_next_client_after_one_that_left_before_it_waited()
     assert_eq!(client.join().unwrap(), b'y');
 }
 
+#[test]
+fn the_holders_pipe_takes_the_next_client_after_one_that_left_before_the_wait() {
+    use remuda_core::platform;
+    use std::io::{Read, Write};
+
+    let path = PathBuf::from(format!(r"\\.\pipe\remuda-core-test-{}", platform::random_hex()));
+    let listener = platform::listen(&path).unwrap();
+    // Opened and closed before the holder waited: ConnectNamedPipe meets
+    // ERROR_NO_DATA, which Pipe::io reads as an empty connection, not an error.
+    drop(platform::connect(&path).unwrap());
+    let mut incoming = listener.incoming();
+    let mut gone = incoming.next().unwrap().expect("a client gone before the wait is accepted");
+    let (send, recv) = std::sync::mpsc::channel();
+    std::thread::spawn(move || send.send(gone.read(&mut [0])));
+    assert_eq!(recv.recv_timeout(Duration::from_secs(2)).unwrap().unwrap(), 0);
+
+    // The next instance is already there: the next client is taken at once.
+    let mut client = platform::connect(&path).unwrap();
+    let mut server = incoming.next().unwrap().unwrap();
+    client.write_all(b"x").unwrap();
+    let mut byte = [0];
+    server.read_exact(&mut byte).unwrap();
+    assert_eq!(&byte, b"x");
+}
+
 /// `rc connect` fed by `stdin`, its output once it exits (or a failure after 20 s).
 fn connect_once(s: &Session, stdin: std::process::Stdio, input: Option<&str>) -> String {
     let mut child =

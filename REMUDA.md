@@ -488,7 +488,8 @@ tag that carries a commit takes its line off.
   `supports_half_close`, `CORE_INPUTS`) is not taken. Ours: the tests in `tests/nofile.rs` (a core
   and a raw holder out of file descriptors keep serving and keep their terminals) and
   `tests/windows.rs` (a client that opens and closes the core's pipe before the listener waits, then
-  the next is answered).
+  the next is answered; and one that left before the holder's listener waits is an empty connection,
+  `Pipe::io` reading `ERROR_NO_DATA` as EOF, with the next client taken at once, in #53).
 
 ### Upstream after v0.1.23: the herdr network
 
