@@ -471,6 +471,16 @@ tag that carries a commit takes its line off.
   `foreground.rs` (`read_process_cwd`, `reported_directory`, `about`'s `reported_cwd`), `DATA_PWD`
   and `reported_pwd` in `ghostty-vt/src/lib.rs`, the test in `tests/foreground.rs`, the paragraph in
   `schema/README.md`, the generated schema.
+- `e2feb90` "feat: add sandbox tcp/proxy/ca support, --hidden flag, and short-ttl ticket fix": its
+  two accept-loop hunks, and nothing else: an accept error no longer ends the core (`server.rs`) or
+  the holder with every terminal it holds (`holder.rs`): it is logged (`core: accept failed: …`,
+  `holder: accept failed: …`), waited out 25 ms, and the next accept goes on. Ported in #52. Its
+  lines as they are but for the rename; the holder hunk replaces our #29 arm for `Interrupted |
+  ConnectionAborted`. The rest of the commit (sandbox tcp/proxy/ca, `--hidden`, the ticket ttl,
+  `supports_half_close`, `CORE_INPUTS`) is not taken. Ours: the tests in `tests/nofile.rs` (a core
+  and a raw holder out of file descriptors keep serving and keep their terminals) and
+  `tests/windows.rs` (a client that opens and closes the core's pipe before the listener waits, then
+  the next is answered).
 
 ### Upstream after v0.1.23: the herdr network
 
