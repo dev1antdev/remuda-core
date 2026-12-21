@@ -115,12 +115,15 @@ pub fn run(socket: std::path::PathBuf) -> io::Result<()> {
     let supervisor = holder.clone();
     std::thread::spawn(move || supervisor.supervise());
     for stream in listener.incoming() {
-        let holder = holder.clone();
         let stream = match stream {
             Ok(stream) => stream,
-            Err(e) if matches!(e.kind(), io::ErrorKind::Interrupted | io::ErrorKind::ConnectionAborted) => continue,
-            Err(e) => return Err(e),
+            Err(err) => {
+                let _ = writeln!(io::stderr(), "holder: accept failed: {err}");
+                std::thread::sleep(Duration::from_millis(25));
+                continue;
+            }
         };
+        let holder = holder.clone();
         std::thread::spawn(move || {
             if let Err(e) = holder.serve(stream) {
                 let _ = writeln!(io::stderr(), "holder: core connection: {e}");

@@ -437,6 +437,49 @@ fn pipe_shutdown_wakes_reads_even_when_none_was_pending() {
     }
 }
 
+#[test]
+fn the_cores_pipe_answers_the_next_client_after_one_that_left_before_it_waited() {
+    use remuda_core::platform;
+    use std::io::{Read, Write};
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    let pipe = PathBuf::from(format!(r"\\.\pipe\remuda-core-test-{}", platform::random_hex()));
+    let name = platform::AsyncListener::bind(&pipe).unwrap();
+    let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+    let client = runtime.block_on(async move {
+        let mut listener = platform::AsyncListener::serve(name).unwrap();
+        drop(platform::connect(&pipe).unwrap());
+        let thread_pipe = pipe.clone();
+        let client = std::thread::spawn(move || {
+            let mut client = platform::connect(&thread_pipe).unwrap();
+            client.write_all(b"x").unwrap();
+            let mut byte = [0u8; 1];
+            client.read_exact(&mut byte).unwrap();
+            byte[0]
+        });
+        let answered = tokio::time::timeout(Duration::from_secs(10), async {
+            loop {
+                match listener.accept().await {
+                    Ok((mut read, mut write)) => {
+                        let mut byte = [0u8; 1];
+                        if let Ok(1) = read.read(&mut byte).await
+                            && byte[0] == b'x'
+                        {
+                            write.write_all(b"y").await.unwrap();
+                            break;
+                        }
+                    }
+                    Err(_) => tokio::time::sleep(Duration::from_millis(25)).await,
+                }
+            }
+        })
+        .await;
+        assert!(answered.is_ok(), "the next client was not answered in time");
+        client
+    });
+    assert_eq!(client.join().unwrap(), b'y');
+}
+
 /// `rc connect` fed by `stdin`, its output once it exits (or a failure after 20 s).
 fn connect_once(s: &Session, stdin: std::process::Stdio, input: Option<&str>) -> String {
     let mut child =
